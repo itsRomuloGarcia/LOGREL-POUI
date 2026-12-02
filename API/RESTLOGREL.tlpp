@@ -159,6 +159,24 @@
 //     nao altera, vazio limpa; historico na ZLH. Responde o pedido como o GET.
 //   - POST /logistica/custos aceita "nf" (ZLC_NF).
 //
+// RASTREIO (2026-12-02b, pedido do usuario em 02/12/2026): tela so de consulta
+//   para outros usuarios do Protheus, em outro menu (U_LOGRASTRO, SIGAFAT).
+//   GET /logistica/rastreio?q=<texto>: um campo so, o tipo sai do texto:
+//   - ate 6 digitos: pedido (C5_NUM) e NF (C6_NOTA), completados com zeros;
+//   - 7 a 9 digitos: NF; 11 digitos: CPF; 14 digitos: CNPJ (com ou sem mascara);
+//   - texto (3+ letras): nome ou fantasia do cliente do pedido ou de entrega,
+//     cada palavra tem que aparecer.
+//   CPF/CNPJ e nome: so pedidos emitidos nos ultimos LG_RAST_DIAS (60) dias
+//   (decisao do usuario). Pedido e NF: sem periodo. Ate LG_RAST_MAX pedidos,
+//   mais novos primeiro ("maisResultados" avisa que passou).
+//   Fora: remessa por conta e ordem (CFOP x923), como na tela da logistica.
+//   Monta os pedidos pelo ConsultaPedidos (como a /busca) e responde SO os
+//   campos do rastreio (PedidoRastreio, lista fechada): sem custos, frete,
+//   valores, reembolso, historico, observacoes internas e telefone. Os CTEs
+//   vao sem valor ("ctes"). Sem trava de acesso (decisao do usuario: o menu).
+//   Desde esta versao cada pedido do GET tambem traz "cgc" (CNPJ/CPF do
+//   cliente) e cada item "residuo" (C6_BLQ = R) e "cfop" (C6_CF).
+//
 // Acesso: SEM a trava U_VSAPIACE/MV_VSAPUSR desde 2026-11-18a, por pedido do
 // usuario (18/11/2026). Quem abre a tela pelo menu (U_LOGRELAPP) usa a API.
 // Nao depende mais do VSACESSO.tlpp.
@@ -167,7 +185,7 @@
 
 Namespace Videosoft.Logistica.Pedidos
 
-#define LG_VERSAO     "2026-12-02a"
+#define LG_VERSAO     "2026-12-02b"
 // Combos da finalizacao sem entrega (gravados na ZLH, nao no SX3)
 #define FIN_MOTIVOS   "E=Extravio;P=Enviado em outro pedido;O=Outro motivo"
 #define FIN_REEMB     "P=Pendente;S=Reembolsado;N=Sem reembolso"
@@ -182,6 +200,9 @@ Namespace Videosoft.Logistica.Pedidos
 // TES que entram na tela mesmo sem movimentar estoque (2026-11-19b, pedido do
 // usuario): 610 = remessa para conserto/reparo, usada no inicio da operacao
 #define LG_TES_INCLUI "'610'"
+// Rastreio (2026-12-02b): periodo da busca por CPF/CNPJ e nome, e limite
+#define LG_RAST_DIAS  60
+#define LG_RAST_MAX   50
 
 /*/{Protheus.doc} getVsLogPedidos
 Pedidos de entrega: todos os sem nota + os com nota (TES de saida com estoque) do periodo.
@@ -845,6 +866,391 @@ Static Function BuscaPedidos()
    EndIf
 Return jRet
 
+// ----------------------------------------------------------------------------
+// Rastreio (2026-12-02b): consulta para outros usuarios (menu U_LOGRASTRO)
+// ----------------------------------------------------------------------------
+
+/*/{Protheus.doc} getVsLogRastreio
+Rastreio do pedido: acha pelo pedido, NF, CPF/CNPJ ou nome e responde so os
+campos que a tela de consulta mostra (sem custos, valores e observacoes internas).
+@type function
+@author Romulo Garcia
+@since 02/12/2026
+@queryparam q, Character, texto digitado (pedido, NF, CPF, CNPJ ou nome do cliente)
+/*/
+@Get("/api/v1/vs-financial-data/logistica/rastreio")
+User Function getVsLogRastreio() as Logical
+Return Rastreio()
+
+Static Function Rastreio()
+   Local jQuery      := Nil
+   Local jResp       := JsonObject():New()
+   Local jOpc        := JsonObject():New()
+   Local jRet        := Nil
+   Local jP          := Nil
+   Local bErrOld     := ErrorBlock({|oE| Break(oE) })
+   Local oErrCap     := Nil
+   Local cEtapa      := "00-inicio"
+   Local lRespondido := .F.
+   Local cQ          := ""
+   Local cTipo       := ""
+   Local aAchados    := {}
+   Local aLista      := {}
+   Local aPed        := {}
+   Local aIgnora     := {}
+   Local aSaida      := {}
+   Local lMais       := .F.
+   Local cAlAberto   := ""
+   Local nTam        := 0
+   Local nI          := 0
+   Local nP          := 0
+
+   oRest:setKeyHeaderResponse("Content-Type", "application/json; charset=UTF-8")
+   oRest:setKeyHeaderResponse("Access-Control-Allow-Origin", "*")
+
+   Begin Sequence
+      jQuery := oRest:getQueryRequest()
+      If ValType(jQuery) != "J" .and. ValType(jQuery) != "O"
+         jQuery := JsonObject():New()
+      EndIf
+
+      cEtapa := "01-parametros"
+      cQ := TermoBusca(SStr(jQuery["q"]))
+      cTipo := TipoBusca(cQ)
+      If Empty(cTipo)
+         jRet := BuildErro(400, "BUSCA_INVALIDA", "Digite o numero do pedido, da nota fiscal, o CPF/CNPJ ou pelo menos 3 letras do nome do cliente.")
+         lRespondido := .T.
+         Break
+      EndIf
+
+      cEtapa := "02-localizar"
+      aAchados := LocalizaPedidos(cQ, cTipo, @lMais, @cAlAberto)
+
+      cEtapa := "03-pedidos"
+      nTam := TamSX3("C5_NUM")[1]
+      For nI := 1 to Len(aAchados)
+         aAdd(aLista, PadR(aAchados[nI][1], nTam))
+      Next nI
+      If Len(aLista) > 0
+         aPed := ConsultaPedidos(CToD(""), CToD(""), aLista, @aIgnora, @cEtapa, @cAlAberto)
+      EndIf
+
+      cEtapa := "04-resposta"
+      // na ordem da busca (emissao, mais novos primeiro)
+      For nI := 1 to Len(aAchados)
+         nP := aScan(aPed, {|j| j["pedido"] == AllTrim(aAchados[nI][1])})
+         If nP > 0
+            jP := PedidoRastreio(aPed[nP])
+            If ValType(jP) == "J"
+               jP["achadoPor"] := aAchados[nI][2]
+               aAdd(aSaida, jP)
+            EndIf
+         EndIf
+      Next nI
+      jOpc["tipoMaterial"]  := OpcoesCombo("C5_ZTPMAT")
+      jOpc["indicador"]     := OpcoesCombo("C5_ZINDICA")
+      jOpc["motivoRetorno"] := OpcoesCombo("C5_ZMOTRET")
+      jOpc["motivoFinal"]   := OpcoesBox(FIN_MOTIVOS)
+      jResp["versao"]          := LG_VERSAO
+      jResp["geradoEm"]        := IsoOut(DToS(Date())) + " " + Time()
+      jResp["tipoBusca"]       := cTipo
+      jResp["termo"]           := cQ
+      jResp["diasPeriodo"]     := LG_RAST_DIAS
+      jResp["limite"]          := LG_RAST_MAX
+      jResp["maisResultados"]  := lMais
+      jResp["opcoes"]          := jOpc
+      jResp["transportadoras"] := Transportadoras()
+      jResp["total"]           := Len(aSaida)
+      jResp["pedidos"]         := aSaida
+      jRet := oRest:setStatusResponse(200, jResp:ToJson())
+      lRespondido := .T.
+
+   Recover Using oErrCap
+      If !Empty(cAlAberto) .and. Select(cAlAberto) > 0
+         (cAlAberto)->(DbCloseArea())
+      EndIf
+      oRest:setKeyHeaderResponse("X-Erro-Etapa", cEtapa)
+      If !lRespondido
+         jRet := BuildErro(500, "ERRO_INTERNO", "etapa=[" + cEtapa + "] " + TxtErro(oErrCap))
+         lRespondido := .T.
+      EndIf
+   End Sequence
+
+   ErrorBlock(bErrOld)
+   If !lRespondido
+      jRet := BuildErro(500, "ERRO_INTERNO", "Erro inesperado.")
+   EndIf
+Return jRet
+
+// Texto da busca em maiusculas e sem acento (a tela ja manda assim; aqui e
+// a garantia para quem chama a API direto)
+Static Function TermoBusca(cRaw)
+   Local cQ   := AllTrim(cRaw)
+   Local xDec := Nil
+   If Empty(cQ)
+      Return ""
+   EndIf
+   xDec := DecodeUTF8(cQ)
+   If ValType(xDec) == "C" .and. !Empty(xDec)
+      cQ := xDec
+   EndIf
+   If FindFunction("FWNOACCENT")
+      cQ := FwNoAccent(cQ)
+   EndIf
+Return Upper(AllTrim(cQ))
+
+// pedido_nf (ate 6 digitos), nf (7 ate o tamanho da NF), cpf (11), cnpj (14),
+// nome (3+ letras) ou "" (nao reconhecido). Mascara de CPF/CNPJ e aceita.
+Static Function TipoBusca(cQ)
+   Local cDig   := Digitos(cQ)
+   Local cResto := cQ
+   Local nLetra := 0
+   Local nI     := 0
+   Local nDig   := Len(cDig)
+   Local aTira  := {".", "-", "/", " "}
+   For nI := 1 to Len(aTira)
+      cResto := StrTran(cResto, aTira[nI], "")
+   Next nI
+   If nDig > 0 .and. Len(cResto) == nDig
+      If nDig <= 6
+         Return "pedido_nf"
+      ElseIf nDig <= TamSX3("C6_NOTA")[1]
+         Return "nf"
+      ElseIf nDig == 11
+         Return "cpf"
+      ElseIf nDig == 14
+         Return "cnpj"
+      EndIf
+      Return ""
+   EndIf
+   For nI := 1 to Len(cQ)
+      If IsAlpha(SubStr(cQ, nI, 1))
+         nLetra++
+      EndIf
+   Next nI
+Return IIf(nLetra >= 3, "nome", "")
+
+Static Function Digitos(cTxt)
+   Local cRet := ""
+   Local nI   := 0
+   For nI := 1 to Len(cTxt)
+      If IsDigit(SubStr(cTxt, nI, 1))
+         cRet += SubStr(cTxt, nI, 1)
+      EndIf
+   Next nI
+Return cRet
+
+// {{C5_NUM, achadoPor}, ...}, mais novos primeiro, ate LG_RAST_MAX.
+// lMais = passou do limite. Pedido so de remessa por conta e ordem (x923) fica fora.
+Static Function LocalizaPedidos(cQ, cTipo, lMais, cAlAberto)
+   Local aRet   := {}
+   Local aBinds := {}
+   Local aPal   := {}
+   Local cQuery := ""
+   Local cAl    := ""
+   Local oStmt  := Nil
+   Local cDig   := Digitos(cQ)
+   Local cNum   := ""
+   Local cNf    := ""
+   Local cNomes := ""
+   Local cPal   := ""
+   Local nB     := 0
+   Local lCli   := cTipo $ "cpf|cnpj|nome"
+
+   lMais := .F.
+   If cTipo == "pedido_nf"
+      cNum := PadL(cDig, TamSX3("C5_NUM")[1], "0")
+   EndIf
+   If cTipo $ "pedido_nf|nf"
+      cNf := PadL(cDig, TamSX3("C6_NOTA")[1], "0")
+   EndIf
+
+   cQuery := "SELECT SC5.C5_NUM AS PEDIDO, "
+   If cTipo == "pedido_nf"
+      cQuery += "CASE WHEN SC5.C5_NUM = ? THEN 'pedido' ELSE 'nf' END AS ACHADO "
+      aAdd(aBinds, cNum)
+   Else
+      cQuery += "'" + cTipo + "' AS ACHADO "
+   EndIf
+   cQuery += "FROM " + RetSqlName("SC5") + " SC5 "
+   If lCli
+      cQuery += "LEFT JOIN " + RetSqlName("SA1") + " SA1 ON (SA1.A1_FILIAL = '" + FWxFilial("SA1") + "' OR SA1.A1_FILIAL = ' ') "
+      cQuery += "    AND SA1.A1_COD = SC5.C5_CLIENTE AND SA1.A1_LOJA = SC5.C5_LOJACLI AND SC5.C5_TIPO NOT IN ('D','B') AND SA1.D_E_L_E_T_ = ' ' "
+      cQuery += "LEFT JOIN " + RetSqlName("SA1") + " SAE ON (SAE.A1_FILIAL = '" + FWxFilial("SA1") + "' OR SAE.A1_FILIAL = ' ') "
+      cQuery += "    AND SAE.A1_COD = SC5.C5_CLIENT AND SAE.A1_LOJA = SC5.C5_LOJAENT AND SC5.C5_TIPO NOT IN ('D','B') AND SAE.D_E_L_E_T_ = ' ' "
+      cQuery += "LEFT JOIN " + RetSqlName("SA2") + " SA2 ON (SA2.A2_FILIAL = '" + FWxFilial("SA2") + "' OR SA2.A2_FILIAL = ' ') "
+      cQuery += "    AND SA2.A2_COD = SC5.C5_CLIENTE AND SA2.A2_LOJA = SC5.C5_LOJACLI AND SC5.C5_TIPO IN ('D','B') AND SA2.D_E_L_E_T_ = ' ' "
+      cQuery += "LEFT JOIN " + RetSqlName("SA2") + " SFE ON (SFE.A2_FILIAL = '" + FWxFilial("SA2") + "' OR SFE.A2_FILIAL = ' ') "
+      cQuery += "    AND SFE.A2_COD = SC5.C5_CLIENT AND SFE.A2_LOJA = SC5.C5_LOJAENT AND SC5.C5_TIPO IN ('D','B') AND SFE.D_E_L_E_T_ = ' ' "
+   EndIf
+   cQuery += "WHERE SC5.C5_FILIAL = ? AND SC5.D_E_L_E_T_ = ' ' "
+   aAdd(aBinds, FWxFilial("SC5"))
+   // remessa por conta e ordem (x923): fora, como na tela da logistica
+   cQuery += "  AND EXISTS (SELECT 1 FROM " + RetSqlName("SC6") + " IT "
+   cQuery += "               WHERE IT.C6_FILIAL = SC5.C5_FILIAL AND IT.C6_NUM = SC5.C5_NUM "
+   cQuery += "                 AND SUBSTR(IT.C6_CF, 2, 3) <> '923' AND IT.D_E_L_E_T_ = ' ') "
+   If cTipo == "pedido_nf"
+      cQuery += "  AND ( SC5.C5_NUM = ? "
+      aAdd(aBinds, cNum)
+      cQuery += "     OR EXISTS (SELECT 1 FROM " + RetSqlName("SC6") + " NFI "
+      cQuery += "                 WHERE NFI.C6_FILIAL = SC5.C5_FILIAL AND NFI.C6_NUM = SC5.C5_NUM "
+      cQuery += "                   AND NFI.C6_NOTA = ? AND NFI.D_E_L_E_T_ = ' ') ) "
+      aAdd(aBinds, cNf)
+   ElseIf cTipo == "nf"
+      cQuery += "  AND EXISTS (SELECT 1 FROM " + RetSqlName("SC6") + " NFI "
+      cQuery += "               WHERE NFI.C6_FILIAL = SC5.C5_FILIAL AND NFI.C6_NUM = SC5.C5_NUM "
+      cQuery += "                 AND NFI.C6_NOTA = ? AND NFI.D_E_L_E_T_ = ' ') "
+      aAdd(aBinds, cNf)
+   Else
+      cQuery += "  AND SC5.C5_EMISSAO >= ? "
+      aAdd(aBinds, DToS(Date() - LG_RAST_DIAS))
+      If cTipo $ "cpf|cnpj"
+         // cliente do pedido ou de entrega (A2 na devolucao/beneficiamento)
+         cQuery += "  AND ( RTRIM(SA1.A1_CGC) = ? OR RTRIM(SAE.A1_CGC) = ? OR RTRIM(SA2.A2_CGC) = ? OR RTRIM(SFE.A2_CGC) = ? ) "
+         For nB := 1 to 4
+            aAdd(aBinds, cDig)
+         Next nB
+      Else
+         cNomes := "UPPER(NVL(SA1.A1_NOME,' ') || ' ' || NVL(SA1.A1_NREDUZ,' ') || ' ' || NVL(SAE.A1_NOME,' ') || ' ' || "
+         cNomes += "NVL(SAE.A1_NREDUZ,' ') || ' ' || NVL(SA2.A2_NOME,' ') || ' ' || NVL(SA2.A2_NREDUZ,' ') || ' ' || NVL(SFE.A2_NOME,' '))"
+         aPal := StrTokArr(cQ, " ")
+         For nB := 1 to Min(Len(aPal), 6)
+            cPal := StrTran(StrTran(AllTrim(aPal[nB]), "%", ""), "_", "")
+            If !Empty(cPal)
+               cQuery += "  AND " + cNomes + " LIKE ? "
+               aAdd(aBinds, "%" + cPal + "%")
+            EndIf
+         Next nB
+      EndIf
+   EndIf
+   cQuery += "ORDER BY SC5.C5_EMISSAO DESC, SC5.C5_NUM DESC "
+
+   oStmt := FWExecStatement():New(cQuery)
+   For nB := 1 to Len(aBinds)
+      oStmt:SetString(nB, aBinds[nB])
+   Next nB
+   cAl := oStmt:OpenAlias(GetNextAlias())
+   If Empty(cAl) .or. Select(cAl) == 0
+      oStmt:Destroy()
+      UserException("Nao foi possivel executar a busca do rastreio.")
+   EndIf
+   cAlAberto := cAl
+   Do While !(cAl)->(Eof())
+      If aScan(aRet, {|x| x[1] == AllTrim((cAl)->PEDIDO)}) == 0
+         If Len(aRet) >= LG_RAST_MAX
+            lMais := .T.
+            Exit
+         EndIf
+         aAdd(aRet, {AllTrim((cAl)->PEDIDO), AllTrim(SStr((cAl)->ACHADO))})
+      EndIf
+      (cAl)->(DbSkip())
+   EndDo
+   (cAl)->(DbCloseArea())
+   oStmt:Destroy()
+   cAlAberto := ""
+Return aRet
+
+// Pedido no formato do rastreio: lista FECHADA de campos (nada de custos,
+// frete, valores, reembolso, observacoes internas, telefone). Itens de remessa
+// por conta e ordem (x923) saem; pedido sem outro item = Nil.
+Static Function PedidoRastreio(jPed)
+   Local jR     := JsonObject():New()
+   Local jIt    := Nil
+   Local jE     := Nil
+   Local jC     := Nil
+   Local aItens := {}
+   Local aEnv   := {}
+   Local aCtes  := {}
+   Local aOrig  := {}
+   Local aCus   := Nil
+   Local nI     := 0
+   Local nJ     := 0
+   Local lAtivo := .F.
+   Local lNota  := .F.
+   Local aCpoP  := {"pedido", "emissao", "tipoNf", "cliente", "loja", "cgc", "nome", "fantasia", "nomeEntrega", ;
+      "cidade", "uf", "enderecoEntrega", "complementoEntrega", "bairroEntrega", "cepEntrega", "vendedor", ;
+      "previsaoSaida", "transportadora", "transportadoraNome", "dataEnvio", "dataPrevisao", "dataEntrega", ;
+      "tipoMaterial", "reentrega", "dataNovaEntrega", "indicador", "dataRetorno", "motivoRetorno", ;
+      "pedidoReenvio", "finalizado", "motivoFinal", "dataFinal", "pedidoFinal", "notas", "dataFaturamento", "nfPrincipal"}
+   Local aCpoI  := {"item", "produto", "descricao", "quantidade", "entregue", "nota", "serie", "dataFat", "numerosSerie", "residuo"}
+   Local aCpoE  := {"nf", "serie", "dataFat", "transportadoraNf", "gravado", "dataEnvio", "dataPrevisao", "dataEntrega", ;
+      "tipoMaterial", "indicador", "transportadora"}
+
+   For nI := 1 to Len(aCpoP)
+      jR[aCpoP[nI]] := jPed[aCpoP[nI]]
+   Next nI
+
+   aOrig := IIf(ValType(jPed["itens"]) == "A", jPed["itens"], {})
+   For nI := 1 to Len(aOrig)
+      If SubStr(SStr(aOrig[nI]["cfop"]), 2, 3) == "923"
+         Loop
+      EndIf
+      jIt := JsonObject():New()
+      For nJ := 1 to Len(aCpoI)
+         jIt[aCpoI[nJ]] := aOrig[nI][aCpoI[nJ]]
+      Next nJ
+      If !(ValType(aOrig[nI]["residuo"]) == "L" .and. aOrig[nI]["residuo"])
+         lAtivo := .T.
+      EndIf
+      If !Empty(SStr(aOrig[nI]["nota"]))
+         lNota := .T.
+      EndIf
+      aAdd(aItens, jIt)
+   Next nI
+   If Len(aItens) == 0
+      Return Nil
+   EndIf
+   jR["itens"] := aItens
+   // todos os itens eliminados por residuo e sem NF: pedido encerrado sem sair
+   jR["encerrado"] := !lAtivo .and. !lNota
+
+   aOrig := IIf(ValType(jPed["envios"]) == "A", jPed["envios"], {})
+   For nI := 1 to Len(aOrig)
+      jE := JsonObject():New()
+      For nJ := 1 to Len(aCpoE)
+         jE[aCpoE[nJ]] := aOrig[nI][aCpoE[nJ]]
+      Next nJ
+      aAdd(aEnv, jE)
+   Next nI
+   jR["envios"] := aEnv
+
+   // CTEs sem valor: da ZLC (cada cobranca com CTE) ou, sem ela, da SC5
+   aCus := jPed["custos"]
+   If ValType(aCus) == "A"
+      For nI := 1 to Len(aCus)
+         If !Empty(SStr(aCus[nI]["cte"])) .and. !(Upper(AllTrim(aCus[nI]["cte"])) == "SEM CTE")
+            jC := JsonObject():New()
+            jC["cte"]                := aCus[nI]["cte"]
+            jC["tipo"]               := aCus[nI]["tipo"]
+            jC["data"]               := aCus[nI]["data"]
+            jC["nf"]                 := aCus[nI]["nf"]
+            jC["transportadoraNome"] := aCus[nI]["transportadoraNome"]
+            aAdd(aCtes, jC)
+         EndIf
+      Next nI
+   Else
+      If !Empty(SStr(jPed["cte"]))
+         jC := JsonObject():New()
+         jC["cte"] := jPed["cte"]
+         jC["tipo"] := "E"
+         jC["data"] := jPed["dataEnvio"]
+         jC["nf"] := ""
+         jC["transportadoraNome"] := jPed["transportadoraNome"]
+         aAdd(aCtes, jC)
+      EndIf
+      If !Empty(SStr(jPed["cteReentrega"]))
+         jC := JsonObject():New()
+         jC["cte"] := jPed["cteReentrega"]
+         jC["tipo"] := "R"
+         jC["data"] := jPed["dataNovaEntrega"]
+         jC["nf"] := ""
+         jC["transportadoraNome"] := jPed["transportadoraNome"]
+         aAdd(aCtes, jC)
+      EndIf
+   EndIf
+   jR["ctes"] := aCtes
+Return jR
+
 // {chave do JSON, campo, tipo, grupo}
 // tipo: D data, N numero, F frete texto (C5_ZFRETE), S sim/nao (combo),
 //       B codigo de combo, T transportadora (SA4), C texto
@@ -1043,6 +1449,7 @@ Static Function ConsultaPedidos(dDe, dAte, aLista, aFalta, cEtapa, cAlAberto)
    cQuery += "       CASE WHEN SC5.C5_TIPO IN ('D','B') THEN SA2.A2_NOME ELSE SA1.A1_NOME END AS NOME, "
    cQuery += "       CASE WHEN SC5.C5_TIPO IN ('D','B') THEN SA2.A2_NREDUZ ELSE SA1.A1_NREDUZ END AS FANTASIA, "
    cQuery += "       SA1.A1_GRPVEN AS CODGRP, ACY.ACY_DESCRI AS GRUPO, "
+   cQuery += "       CASE WHEN SC5.C5_TIPO IN ('D','B') THEN SA2.A2_CGC ELSE SA1.A1_CGC END AS CGC, "
    cQuery += "       CASE WHEN SC5.C5_TIPO IN ('D','B') THEN SFE.A2_NOME ELSE SAE.A1_NOME END AS NOMEENT, "
    cQuery += "       CASE WHEN SC5.C5_TIPO IN ('D','B') THEN SFE.A2_MUN ELSE SAE.A1_MUN END AS CIDADE, "
    cQuery += "       CASE WHEN SC5.C5_TIPO IN ('D','B') THEN SFE.A2_EST ELSE SAE.A1_EST END AS UF, "
@@ -1083,6 +1490,7 @@ Static Function ConsultaPedidos(dDe, dAte, aLista, aFalta, cEtapa, cAlAberto)
    cQuery += "       SC6.C6_ITEM AS ITEM, SC6.C6_PRODUTO AS PRODUTO, SC6.C6_DESCRI AS DESCRI, "
    cQuery += "       SC6.C6_QTDVEN AS QTDVEN, SC6.C6_QTDENT AS QTDENT, SC6.C6_VALOR AS VALOR, "
    cQuery += "       SC6.C6_TES AS TES, SF4.F4_TEXTO AS DESCTES, SC6.C6_NOTA AS NOTA, SC6.C6_SERIE AS SERIE, "
+   cQuery += "       SC6.C6_BLQ AS BLQ, SC6.C6_CF AS CF, "
    cQuery += "       SF2.F2_EMISSAO AS DTFAT, SF2.F2_TRANSP AS NFTRANSP "
    cQuery += "FROM " + RetSqlName("SC6") + " SC6 "
    cQuery += "INNER JOIN " + RetSqlName("SC5") + " SC5 ON SC5.C5_FILIAL = SC6.C6_FILIAL "
@@ -1174,6 +1582,7 @@ Static Function ConsultaPedidos(dDe, dAte, aLista, aFalta, cEtapa, cAlAberto)
          jPed["nome"]              := TxtOut((cAlias)->NOME)
          jPed["fantasia"]          := TxtOut((cAlias)->FANTASIA)
          jPed["grupo"]             := TxtOut((cAlias)->GRUPO)
+         jPed["cgc"]               := AllTrim(SStr((cAlias)->CGC))
          jPed["clienteEntrega"]    := AllTrim(SStr((cAlias)->CLIENT)) + "/" + AllTrim(SStr((cAlias)->LOJAENT))
          jPed["nomeEntrega"]       := TxtOut((cAlias)->NOMEENT)
          jPed["cidade"]            := TxtOut((cAlias)->CIDADE)
@@ -1233,6 +1642,8 @@ Static Function ConsultaPedidos(dDe, dAte, aLista, aFalta, cEtapa, cAlAberto)
       jIt["nota"]        := cNota
       jIt["serie"]       := IIf(Empty(cNota), "", AllTrim(SStr((cAlias)->SERIE)))
       jIt["dataFat"]     := IIf(Empty(cNota), "", IsoOut((cAlias)->DTFAT))
+      jIt["residuo"]     := AllTrim(SStr((cAlias)->BLQ)) == "R"
+      jIt["cfop"]        := AllTrim(SStr((cAlias)->CF))
       aAdd(aItens, jIt)
       If !Empty(cNota) .and. aScan(aNotas, {|x| x == cNota}) == 0
          aAdd(aNotas, cNota)

@@ -4,7 +4,7 @@ Tela PO UI dentro do Protheus para a logística acompanhar e editar os pedidos d
 
 | Parte | Arquivo | Vai para o RPO |
 |---|---|---|
-| API | `API/RESTLOGREL.tlpp` (`getVsLogPedidos`, `putVsLogPedido`, `postVsLogBusca`, `postVsLogCusto`, `getVsLogHistorico`, `getVsLogRevDiag`, `postVsLogEnvio`), versão `LG_VERSAO` = `2026-12-02a` | sim |
+| API | `API/RESTLOGREL.tlpp` (`getVsLogPedidos`, `putVsLogPedido`, `postVsLogBusca`, `postVsLogCusto`, `getVsLogHistorico`, `getVsLogRevDiag`, `postVsLogEnvio`, `getVsLogRastreio`), versão `LG_VERSAO` = `2026-12-02b` | sim |
 | Tabelas | `COMPAT/LOGRELUPD.prw` (`U_LOGRELUPD`): campos `C5_Z*` (Exportar/Importar) e, desde 19/11/2026, as tabelas ZLC/ZLH (opção Tabelas + carga inicial) | sim |
 | Menu | `LOGRELAPP/LOGRELAPP.PRW` (`U_LOGRELAPP` → `FwCallApp("logrel")`) | sim |
 | Tela | `app/` (Angular 21, PO UI 21.36, `@totvs/protheus-lib-core` 21.1.4) → `app/dist/<ambiente>/logrel.app` | sim (recurso) |
@@ -65,6 +65,7 @@ A tela substitui o passo 4: a data de saída (`C5_FECENT`) põe o pedido na aba 
 - `POST /api/v1/vs-financial-data/logistica/custos` (`2026-11-19a`): incluir/alterar/excluir uma cobrança da ZLC; responde o pedido como o GET (+ `itemCusto`, `avisoHistorico` se o histórico falhar). 409 `SEM_TABELA_CUSTOS` sem a ZLC.
 - `GET /api/v1/vs-financial-data/logistica/historico?pedido=NNNNNN` (`2026-11-19a`): linhas da ZLH, mais novas primeiro.
 - `POST /api/v1/vs-financial-data/logistica/pedidos/busca` `{"pedidos": [...]}` (até 500): pedidos pelo número, **sem filtro** de período, TES, tipo ou resíduo; responde `{versao, pedidos, naoEncontrados}`. A importação usa para os pedidos da planilha que não vieram no GET (lotes de 400). Criada em 13/11/2026 (`2026-11-13c`), depois que o usuário recebeu "Pedido fora da consulta" e pediu que a importação "aceite todos".
+- `GET /api/v1/vs-financial-data/logistica/rastreio?q=<texto>` (`2026-12-02b`): rota da tela de **rastreamento** (consulta para outros usuários, menu `U_LOGRASTRO`), que é **outro repositório**: `itsRomuloGarcia/LOGRASTRO` (`C:\totvs\LOGRASTRO`). Acha por pedido, NF, CPF/CNPJ ou nome (CPF/CNPJ e nome só nos últimos 60 dias), monta pelo `ConsultaPedidos` e responde só os campos do rastreio (`PedidoRastreio`, lista fechada: sem custos, valores, reembolso, histórico, observações internas e telefone). Regras e decisões no CLAUDE.md do LOGRASTRO. **Ao mexer no `ConsultaPedidos`, lembrar que o rastreio usa o mesmo caminho.**
 - **Sem trava de acesso na API** desde `2026-11-18a`. Pedido do usuário em 18/11/2026: "tire isso desse fonte VSACESSO ... as próximas APIs, não coloque, pergunte antes". Até a `2026-11-16a` as três rotas chamavam `U_VSAPIACE(.T., "U_LOGRELAPP")` (`MV_VSAPUSR` ou rotina no menu). **Não recolocar.** Em API nova, perguntar antes de pôr qualquer trava.
 
 ## Regras (decisões da 1ª versão, 13/11/2026 — a confirmar com o usuário)
@@ -381,7 +382,15 @@ A tela substitui o passo 4: a data de saída (`C5_FECENT`) põe o pedido na aba 
     - Com API anterior à `2026-12-02a`, o campo fica desligado (`semIfood`), sem desligar as outras observações da ZLH.
   - Testado com a API falsa (`mock5` com a data de hoje, a versão `2026-12-02a` e `obsIfood`) e Chrome headless: 28 verificações ok (filtros dos Quadros sem regressão; 9 colunas com ordem em cada aba; ordem padrão igual à de antes; emissão nova/antiga; ordem guardada; filtro com "filtrado de"; rolagem lateral mantida; entregues hoje no fim; gaveta com o campo e PUT só com `{"obsIfood": …}`; coluna na Lista; celular sem rolagem lateral; sem erro de JavaScript). A planilha só passou pelo `node --check`. Pacotes regerados em 02/12. **Não testado no Protheus.**
 
+- **02/12/2026 (2ª), pedido do usuário: tela de rastreamento em outro menu** (API `2026-12-02b`; a tela é o repositório **LOGRASTRO**).
+  - Rota nova `GET /logistica/rastreio` (`getVsLogRastreio`, `Rastreio`, `TermoBusca`, `TipoBusca`, `Digitos`, `LocalizaPedidos`, `PedidoRastreio`) e as constantes `LG_RAST_DIAS` (60) e `LG_RAST_MAX` (50).
+  - O `ConsultaPedidos` ganhou `cgc` no pedido (`A1_CGC`/`A2_CGC` do cliente do pedido) e `residuo` (`C6_BLQ = 'R'`) e `cfop` (`C6_CF`) no item. Para a tela da logística são chaves a mais, sem mudança de comportamento: o `logrel.app` não precisa ser regerado.
+  - As regras de etapa e prazo foram **copiadas** para o `app/src/app/regras.ts` do LOGRASTRO. Se mudarem aqui (`montar()`, `envios()`, `envio()` do `painel.ts`), mudar lá também.
+  - O `IDEIAS-RASTREIO.md` (proposta da manhã de 02/12) saiu daqui: as decisões estão no CLAUDE.md do LOGRASTRO.
+  - **Não compilado nem testado no Protheus.** A tela foi testada com uma API falsa (ver o LOGRASTRO).
+
 ## Pendências
+- **02/12/2026 (2ª):** compilar o `RESTLOGREL.tlpp` `2026-12-02b` (inclui a `02a`; na homologação no ambiente `romulo`) junto com o `LOGRASTRO.PRW` e o `lograstro.app` do repositório LOGRASTRO. A `02b` não muda nada na tela da logística.
 - **02/12/2026:** compilar `RESTLOGREL.tlpp` `2026-12-02a` (na homologação, **no ambiente `romulo`**) e o `logrel.app` (o de 02/12 já inclui a aba Entregas de 25/11). Depois na produção. Colar o `planilha/Codigo.gs` novo no Apps Script. Conferir: gravar uma Observação iFood e vê-la no Histórico.
 - **25/11/2026 (6ª):** compilar o `logrel.app` novo (aba Entregas) na homologação e depois na produção. A API não muda.
 - **25/11/2026, produção:** ~~criar o `7=Outros` no `C5_ZINDICA`~~ (feito pelo usuário em 25/11); finalizar o 000650 e o 003050 como extravio; colar o `planilha/Codigo.gs` atual no Apps Script.
