@@ -148,6 +148,8 @@ const CAMPO: Record<keyof PedidoEdicao, string> = {
   dataReembolso: 'ZLH_OBS',
   obsFinal: 'ZLH_OBS',
   obsIndicador: 'ZLH_OBS',
+  /** observacao iFood: linha OBSIFOOD da ZLH (02/12/2026) */
+  obsIfood: 'ZLH_OBS',
 };
 const NUMEROS: (keyof PedidoEdicao)[] = ['valorCte', 'valorCteReentrega', 'frete', 'volume', 'freteNaoDestacado', 'pesoLiquido', 'pesoBruto', 'valorReembolso'];
 /** Dados da finalizacao sem entrega: so com "finalizado" marcado (apagar desmarca tudo) */
@@ -165,7 +167,7 @@ const pesoTxt = (n: number | undefined) => (n ? n.toLocaleString('pt-BR', { mini
 /** So valem com a data do retorno */
 const RETORNO: (keyof PedidoEdicao)[] = ['motivoRetorno', 'pedidoReenvio', 'obsRetorno'];
 /** Textos livres: campo caracter vira uma linha so; memo mantem as quebras */
-const OBS: (keyof PedidoEdicao)[] = ['obsEntrega', 'obsRetorno', 'obsFinal', 'obsIndicador'];
+const OBS: (keyof PedidoEdicao)[] = ['obsEntrega', 'obsRetorno', 'obsFinal', 'obsIndicador', 'obsIfood'];
 
 /** Informacao que falta no pedido (pedido do usuario em 23/11/2026): filtro de
  *  cada quadro, selo "Falta" no cartao e card no topo. [texto do filtro, selo] */
@@ -226,6 +228,7 @@ const ROTULO: Record<string, string> = {
   dataReembolso: 'Data do reembolso',
   obsFinal: 'Observação da finalização',
   obsIndicador: 'O que aconteceu (indicador Outros)',
+  obsIfood: 'Observação iFood',
 };
 type TipoOp = 'tipoMaterial' | 'indicador' | 'tipoPedido' | 'tipoFrete' | 'motivoRetorno' | 'motivoFinal' | 'reembolso';
 /** Data que encerra o pedido na coluna Retornados e finalizados */
@@ -261,6 +264,61 @@ const ORD_QUADRO: Record<Etapa, [string, string, (r: Reg) => string, boolean][]>
   ],
   fin: [['fin-desc', 'Mais recentes primeiro', dataFim, false]],
 };
+
+/** Ordem e filtro de cada coluna da Programacao e das Entregas, iguais aos dos
+ *  Quadros (pedido do usuario, 02/12/2026). [id, texto, comparacao]; a 1a opcao
+ *  e a ordem que a coluna ja tinha. Data vazia vai sempre para o fim. */
+type OrdKb = [string, string, (a: Reg, b: Reg) => number];
+const porPed = (a: Reg, b: Reg) => a.p.pedido.localeCompare(b.p.pedido);
+const porData =
+  (f: (r: Reg) => string, asc: boolean) =>
+  (a: Reg, b: Reg): number => {
+    const x = f(a) || '';
+    const y = f(b) || '';
+    if (!x || !y) return x === y ? porPed(a, b) : x ? -1 : 1;
+    const c = x.localeCompare(y);
+    return (asc ? c : -c) || porPed(a, b);
+  };
+const KB_EMI: OrdKb[] = [
+  ['emi-desc', 'Emissão: mais novos primeiro', porData((r) => r.p.emissao, false)],
+  ['emi-asc', 'Emissão: mais antigos primeiro', porData((r) => r.p.emissao, true)],
+];
+const KB_ENV: OrdKb[] = [
+  ['env-asc', 'Envio: mais antigos primeiro', porData((r) => r.p.dataEnvio, true)],
+  ['env-desc', 'Envio: mais novos primeiro', porData((r) => r.p.dataEnvio, false)],
+];
+const KB_PED: OrdKb = ['ped', 'Número do pedido', porPed];
+/** Tipo da coluna (p- Programacao, e- Entregas). A chave da coluna e o tipo, e
+ *  nos dias "tipo:hoje" ou "tipo:AAAA-MM-DD" (cada dia tem a sua escolha). */
+type ColKb = 'p-nao' | 'p-dia' | 'p-depois' | 'p-sem' | 'e-atr' | 'e-dia' | 'e-depois' | 'e-sem';
+const ORD_KB: Record<ColKb, OrdKb[]> = {
+  'p-nao': [
+    ['sai-asc', 'Saída programada: mais antiga primeiro', porData((r) => r.p.previsaoSaida, true)],
+    ['sai-desc', 'Saída programada: mais recente primeiro', porData((r) => r.p.previsaoSaida, false)],
+    ...KB_EMI,
+    KB_PED,
+  ],
+  'p-dia': [['pad', 'Falta sair primeiro', (a, b) => Number(!!a.p.dataEnvio) - Number(!!b.p.dataEnvio) || porPed(a, b)], ...KB_EMI, KB_PED],
+  'p-depois': [['sai-asc', 'Saída programada: mais próxima primeiro', porData((r) => r.p.previsaoSaida, true)], ...KB_EMI, KB_PED],
+  'p-sem': [
+    ['pad', 'Com NF primeiro, depois a emissão', (a, b) => Number(a.et !== 'fat') - Number(b.et !== 'fat') || a.p.emissao.localeCompare(b.p.emissao) || porPed(a, b)],
+    ...KB_EMI,
+    ['fat-asc', 'NF: mais antigas primeiro', porData((r) => r.p.dataFaturamento, true)],
+    KB_PED,
+  ],
+  'e-atr': [
+    ['prev-asc', 'Previsão: mais antiga primeiro', porData((r) => r.p.dataPrevisao, true)],
+    ['prev-desc', 'Previsão: mais recente primeiro', porData((r) => r.p.dataPrevisao, false)],
+    ...KB_EMI,
+    ...KB_ENV,
+    KB_PED,
+  ],
+  'e-dia': [KB_PED, ...KB_EMI, ...KB_ENV],
+  'e-depois': [['prev-asc', 'Previsão: mais próxima primeiro', porData((r) => r.p.dataPrevisao, true)], ...KB_EMI, ...KB_ENV, KB_PED],
+  'e-sem': [...KB_ENV, ...KB_EMI, KB_PED],
+};
+/** Filtro "Mostrar todos / informacao faltando" de uma coluna ('' todos, 'pend' qualquer, ou uma Pend) */
+const filtraPend = (itens: Reg[], fq: string) => itens.filter((r) => (!fq ? true : fq === 'pend' ? r.pend.length > 0 : r.pend.includes(fq as Pend)));
 
 /** Pedidos enviados agregados por transportadora (ranking e comparacao) */
 interface LnTransp { div: number; nome: string; env: number; ent: number; noPrazo: number; atr: number; comPrev: number; atrDias: number; lead: number; nLead: number; custo: number; nCte: number; cobrado: number; reent: number; qtd: number }
@@ -412,6 +470,9 @@ interface Estado {
   ordQuadro: Record<Etapa, string>;
   /** quadros: filtro de cada coluna ('' todos, 'pend' qualquer pendencia, ou uma Pend) */
   fQuadro: Record<Etapa, string>;
+  /** programacao e entregas: ordem (lembrada no navegador) e filtro de cada coluna (ORD_KB) */
+  ordKb: Record<string, string>;
+  fKb: Record<string, string>;
   /** quadros: card do topo clicado ('' nenhum, 'pend' com pendencia, 'hoje' sairam hoje) */
   fGlobal: string;
   /** indicadores: medida da tabela por transportadora x mes */
@@ -433,10 +494,14 @@ export class Painel {
   private regs: Reg[] = [];
   private resp: LogResposta | null = null;
   private faltando = new Set<string>();
+  /** API sem a observacao iFood (anterior a 2026-12-02a) */
+  private semIfood = true;
   private carregando = true;
   private erroCarga = '';
   private readonly hoje: Date;
   private tela = ler('tela', 'quadros');
+  /** aba que esta desenhada agora (para manter a rolagem do kanban so na mesma aba) */
+  private telaDesenhada = '';
   private salvando = false;
   /** Atualizacao automatica: minutos (0 = desligada), proxima busca, motivo da espera e resposta guardada */
   private readonly auto = { min: 5, proxima: 0, emCurso: false, espera: '', timer: 0, pendente: null as LogResposta | null };
@@ -501,6 +566,12 @@ export class Painel {
       // a preferencia guardada antes da coluna Retornados nao tem "ret"
       ordQuadro: { prev: 'emi-asc', fat: 'fat-asc', env: 'prev-asc', ent: 'ent-desc', ret: 'aguarda', fin: 'fin-desc', ...ler('ord-quadro', {}) },
       fQuadro: { prev: '', fat: '', env: '', ent: '', ret: '', fin: '' },
+      // a ordem dos dias que ja passaram nao serve mais: sai da preferencia guardada
+      ordKb: Object.fromEntries(Object.entries(ler<Record<string, string>>('ord-kb', {})).filter(([k]) => {
+        const d = k.split(':')[1];
+        return !d || d === 'hoje' || d >= iso(this.hoje);
+      })),
+      fKb: {},
       fGlobal: '',
       medida: ler('medida', 'custo'),
       ordRank: { k: 'env', asc: false },
@@ -665,6 +736,9 @@ export class Painel {
     if (!r.versao || r.versao < '2026-11-23b') this.faltando.add(CAMPO.obsRetorno);
     // API anterior a 2026-11-25b: sem o tipo do frete (C5_TPFRETE)
     if (!r.versao || r.versao < '2026-11-25b') this.faltando.add(CAMPO.tipoFrete);
+    // API anterior a 2026-12-02a: nao le nem grava a observacao iFood. O campo e o
+    // ZLH_OBS, como as outras observacoes da ZLH: desliga so ele, nao o ZLH_OBS todo
+    this.semIfood = !r.versao || r.versao < '2026-12-02a';
     // Com a tabela de custos, o CTE da SC5 nao e mais usado: nao avisa se faltar
     if (r.temCustos) ['C5_ZCTE', 'C5_ZVLRCTE', 'C5_ZCTEREE', 'C5_ZVCTERE'].forEach((c) => this.faltando.delete(c));
     this.regs = (r.pedidos || []).map((p) => this.montar(p));
@@ -759,7 +833,7 @@ export class Painel {
       parcial: temNota && itens.some((i) => !i.nota),
       produtos,
       busca: normal(
-        [p.pedido, p.nome, p.fantasia, p.cidade, p.uf, p.transportadoraNome, p.vendedor, p.grupo, ...ctes, ...(p.notas || []), produtos, p.nomeEntrega, p.pedidoReenvio, p.obsEntrega, p.obsRetorno, p.pedidoFinal, p.obsFinal, p.obsIndicador, p.mensagemNota, p.enderecoEntrega, p.bairroEntrega, p.telefone, p.telefoneCliente, ...itens.flatMap((i) => (i.numerosSerie || []).map((s) => s[0]))].join(' '),
+        [p.pedido, p.nome, p.fantasia, p.cidade, p.uf, p.transportadoraNome, p.vendedor, p.grupo, ...ctes, ...(p.notas || []), produtos, p.nomeEntrega, p.pedidoReenvio, p.obsEntrega, p.obsRetorno, p.pedidoFinal, p.obsFinal, p.obsIndicador, p.obsIfood, p.mensagemNota, p.enderecoEntrega, p.bairroEntrega, p.telefone, p.telefoneCliente, ...itens.flatMap((i) => (i.numerosSerie || []).map((s) => s[0]))].join(' '),
       ),
     };
   }
@@ -1069,7 +1143,15 @@ export class Painel {
       lista: () => this.telaLista(),
       indicadores: () => this.telaIndicadores(),
     };
+    // a rolagem lateral do kanban fica onde estava (filtro numa coluna da direita
+    // nao volta a tela para a esquerda)
+    const kb = this.el.conteudo.querySelector('.kb-quadro') as HTMLElement | null;
+    // (a aba desenhada fica num campo: data-tela no conteudo faria todo clique virar troca de aba)
+    const rolKb = kb && this.telaDesenhada === t ? kb.scrollLeft : 0;
     this.el.conteudo.innerHTML = (this.carregando ? `<p class="aviso">Atualizando…</p>` : '') + (telas[t] || telas['quadros'])();
+    this.telaDesenhada = t;
+    const kb2 = this.el.conteudo.querySelector('.kb-quadro') as HTMLElement | null;
+    if (kb2 && rolKb) kb2.scrollLeft = rolKb;
   }
 
   // ---------- Quadros ----------
@@ -1089,21 +1171,8 @@ export class Painel {
       const daEtapa = visiveis.filter((r) => r.et === et.id || (et.id === 'ret' && r.et === 'fin'));
       // filtro da coluna: so as opcoes que tem pedido (e a escolhida, mesmo zerada)
       const fq = this.e.fQuadro[et.id];
-      const nPend = daEtapa.filter((r) => r.pend.length).length;
-      const opsF: [string, string][] = [['', `Mostrar todos (${n0(daEtapa.length)})`]];
-      if (nPend || fq === 'pend') opsF.push(['pend', `Com informação faltando (${n0(nPend)})`]);
-      PEND_ORDEM.forEach((k) => {
-        const n = daEtapa.filter((r) => r.pend.includes(k)).length;
-        if (n || fq === k) opsF.push([k, `${PEND_TXT[k][0]} (${n0(n)})`]);
-      });
-      const filtroQ =
-        opsF.length > 1
-          ? `<select class="ord-quadro filtro-quadro${fq ? ' ativo' : ''}" data-filtro-quadro="${et.id}" aria-label="Filtro de ${esc(et.nome)}">${opsF
-              .map(([id, txt]) => `<option value="${id}" ${id === fq ? 'selected' : ''}>${esc(txt)}</option>`)
-              .join('')}</select>`
-          : '';
-      let lista = daEtapa
-        .filter((r) => (!fq ? true : fq === 'pend' ? r.pend.length > 0 : r.pend.includes(fq as Pend)))
+      const filtroQ = this.selPend(`data-filtro-quadro="${et.id}"`, fq, et.nome, daEtapa);
+      let lista = filtraPend(daEtapa, fq)
         .sort((a, b) => {
           const c = chave(a).localeCompare(chave(b)) || a.p.pedido.localeCompare(b.p.pedido);
           return asc ? c : -c;
@@ -1185,6 +1254,37 @@ export class Painel {
     if (this.temCustos)
       out.push({ id: 'custodiv', r: 'Custo de frete em divergência', s: div.length ? `pedidos em contato com a transportadora${dif ? ` · ${rs0(dif)} acima do esperado` : ''}` : 'nenhuma cobrança divergente', f: (r) => r.nDiv > 0, crit: true });
     return out;
+  }
+
+  /** Select "Mostrar todos / informacao faltando" de uma coluna (Quadros,
+   *  Programacao e Entregas): so as opcoes que tem pedido (e a escolhida, mesmo
+   *  zerada). Sem nada para filtrar, nao aparece. */
+  private selPend(attr: string, fq: string, nome: string, itens: Reg[]): string {
+    const nPend = itens.filter((r) => r.pend.length).length;
+    const ops: [string, string][] = [['', `Mostrar todos (${n0(itens.length)})`]];
+    if (nPend || fq === 'pend') ops.push(['pend', `Com informação faltando (${n0(nPend)})`]);
+    PEND_ORDEM.forEach((k) => {
+      const n = itens.filter((r) => r.pend.includes(k)).length;
+      if (n || fq === k) ops.push([k, `${PEND_TXT[k][0]} (${n0(n)})`]);
+    });
+    if (ops.length < 2) return '';
+    return `<select class="ord-quadro filtro-quadro${fq ? ' ativo' : ''}" ${attr} aria-label="Filtro de ${esc(nome)}">${ops
+      .map(([id, txt]) => `<option value="${id}" ${id === fq ? 'selected' : ''}>${esc(txt)}</option>`)
+      .join('')}</select>`;
+  }
+
+  /** Ordem e filtro de uma coluna da Programacao ou das Entregas (02/12/2026).
+   *  chave = tipo (ColKb) ou "tipo:dia". fimEnt: os entregues ficam no fim (coluna
+   *  de hoje das Entregas). Devolve a lista e os selects do cabecalho. */
+  private colKb(chave: string, nome: string, itens: Reg[], fimEnt = false): { lista: Reg[]; cab: string; nota: string } {
+    const opcoes = ORD_KB[chave.split(':')[0] as ColKb];
+    const ord = opcoes.find((o) => o[0] === this.e.ordKb[chave]) || opcoes[0];
+    const fq = this.e.fKb[chave] || '';
+    const sel = `<select class="ord-quadro" data-ord-kb="${chave}" aria-label="Ordem de ${esc(nome)}">${opcoes
+      .map(([id, txt]) => `<option value="${id}" ${id === ord[0] ? 'selected' : ''}>${esc(txt)}</option>`)
+      .join('')}</select>`;
+    const lista = filtraPend(itens, fq).sort((a, b) => (fimEnt ? Number(a.et === 'ent') - Number(b.et === 'ent') : 0) || ord[2](a, b));
+    return { lista, cab: sel + this.selPend(`data-filtro-kb="${chave}"`, fq, nome, itens), nota: fq ? ` · filtrado de ${n0(itens.length)}` : '' };
   }
 
   /** Quadro "Enviados hoje" (pedido do usuario, 23/11/2026): pedidos com data de
@@ -1291,20 +1391,17 @@ export class Painel {
     const comFds = [...new Set(regs.map((r) => r.p.previsaoSaida).filter((d) => d && d > hj && d < fimFaixa && !dias0.includes(d)))];
     const dias = [...dias0, ...comFds].sort();
     const pend = (r: Reg) => !r.p.dataEnvio;
-    const naoSairamTodos = regs.filter((r) => r.p.previsaoSaida && r.p.previsaoSaida < hj && pend(r)).sort((a, b) => a.p.previsaoSaida.localeCompare(b.p.previsaoSaida));
+    const naoSairamTodos = regs.filter((r) => r.p.previsaoSaida && r.p.previsaoSaida < hj && pend(r));
     // filtro digitado da coluna "Nao sairam" (pedido do usuario, 23/11/2026): mesma busca do topo
     const qNao = normal(this.fNaoSairam.trim());
-    const naoSairam = qNao ? naoSairamTodos.filter((r) => r.busca.includes(qNao)) : naoSairamTodos;
-    const doDia = (d: string) =>
-      regs
-        .filter((r) => r.p.previsaoSaida === d || (d === hj && r.p.dataEnvio === hj && r.p.previsaoSaida !== hj))
-        .sort((a, b) => Number(!pend(a)) - Number(!pend(b)) || a.p.pedido.localeCompare(b.p.pedido));
-    const depois = regs.filter((r) => r.p.previsaoSaida > fimFaixa && pend(r)).sort((a, b) => a.p.previsaoSaida.localeCompare(b.p.previsaoSaida));
-    // sem programacao: so o que ainda nao saiu; faturados primeiro (ja podem sair)
-    const semTodos = regs
-      .filter((r) => !r.p.previsaoSaida && pend(r) && (r.et === 'prev' || r.et === 'fat'))
-      .sort((a, b) => Number(a.et !== 'fat') - Number(b.et !== 'fat') || a.p.emissao.localeCompare(b.p.emissao));
-    const sem = semTodos.slice(0, this.limSemProg);
+    // ordem e filtro de cada coluna, iguais aos dos Quadros (02/12/2026)
+    const cNao = this.colKb('p-nao', 'Não saíram', qNao ? naoSairamTodos.filter((r) => r.busca.includes(qNao)) : naoSairamTodos);
+    const doDia = (d: string) => regs.filter((r) => r.p.previsaoSaida === d || (d === hj && r.p.dataEnvio === hj && r.p.previsaoSaida !== hj));
+    const cDepois = this.colKb('p-depois', 'Depois', regs.filter((r) => r.p.previsaoSaida > fimFaixa && pend(r)));
+    // sem programacao: so o que ainda nao saiu; por padrao, faturados primeiro (ja podem sair)
+    const semTodos = regs.filter((r) => !r.p.previsaoSaida && pend(r) && (r.et === 'prev' || r.et === 'fat'));
+    const cSem = this.colKb('p-sem', 'Sem programação', semTodos);
+    const sem = cSem.lista.slice(0, this.limSemProg);
     const sem_fat = semTodos.filter((r) => r.et === 'fat').length;
     const hoje = doDia(hj);
     const sairamHoje = hoje.filter((r) => !pend(r)).length;
@@ -1331,26 +1428,38 @@ export class Painel {
       coluna(
         '',
         'Não saíram',
-        qNao ? `${n0(naoSairam.length)} de ${n0(naoSairamTodos.length)} · filtrado` : 'saída programada já passou e sem envio',
+        qNao || cNao.nota ? `${n0(cNao.lista.length)} de ${n0(naoSairamTodos.length)} · filtrado` : 'saída programada já passou e sem envio',
         '#b3261e',
-        naoSairam,
+        cNao.lista,
         '',
         false,
-        `<input type="search" id="kb-filtro-nao" class="ord-quadro filtro-kb${qNao ? ' ativo' : ''}" value="${esc(this.fNaoSairam)}" placeholder="Filtrar: pedido, cliente, cidade…" aria-label="Filtrar os pedidos que não saíram" autocomplete="off">`,
+        `<input type="search" id="kb-filtro-nao" class="ord-quadro filtro-kb${qNao ? ' ativo' : ''}" value="${esc(this.fNaoSairam)}" placeholder="Filtrar: pedido, cliente, cidade…" aria-label="Filtrar os pedidos que não saíram" autocomplete="off">${cNao.cab}`,
       ),
       ...dias.map((d) => {
         const it = doDia(d);
+        const c = this.colKb(`p-dia:${d === hj ? 'hoje' : d}`, rotDia(d), it);
         const saiu = it.filter((r) => !pend(r)).length;
-        return coluna(d, rotDia(d), d === hj ? `${n0(saiu)} saíram · ${n0(it.length - saiu)} falta sair` : `${n0(it.reduce((s, r) => s + r.qtd, 0))} un programadas`, d === hj ? '#0b6e99' : '#5b8db8', it);
+        return coluna(
+          d,
+          rotDia(d),
+          (d === hj ? `${n0(saiu)} saíram · ${n0(it.length - saiu)} falta sair` : `${n0(it.reduce((s, r) => s + r.qtd, 0))} un programadas`) + c.nota,
+          d === hj ? '#0b6e99' : '#5b8db8',
+          c.lista,
+          '',
+          true,
+          c.cab,
+        );
       }),
-      coluna('', 'Depois', `programados depois de ${fmtCurto(fimFaixa)}`, '#8a94a0', depois, '', false),
+      coluna('', 'Depois', `programados depois de ${fmtCurto(fimFaixa)}${cDepois.nota}`, '#8a94a0', cDepois.lista, '', false, cDepois.cab),
       coluna(
         '-',
         'Sem programação',
-        `${n0(semTodos.length)} sem data de saída · ${n0(sem_fat)} já com NF`,
+        `${n0(semTodos.length)} sem data de saída · ${n0(sem_fat)} já com NF${cSem.nota}`,
         '#c8a400',
         sem,
-        semTodos.length > sem.length ? `<div class="mais"><button class="btn-txt" data-kb="mais" data-rec="0">Mostrar mais ${n0(Math.min(LIMITE_CARTOES, semTodos.length - sem.length))} de ${n0(semTodos.length - sem.length)}</button></div>` : '',
+        cSem.lista.length > sem.length ? `<div class="mais"><button class="btn-txt" data-kb="mais" data-rec="0">Mostrar mais ${n0(Math.min(LIMITE_CARTOES, cSem.lista.length - sem.length))} de ${n0(cSem.lista.length - sem.length)}</button></div>` : '',
+        true,
+        cSem.cab,
       ),
     ].join('');
     const entCartoes = entHoje.map((r) => this.cartaoKb(r, 'ent', apiVelha)).join('');
@@ -1407,7 +1516,7 @@ export class Painel {
     const nf1 = this.notasDe(p)[0];
     if (nf1 && onde !== 'ent') botao = `<button type="button" class="btn kb-btn" data-nf="danfe" data-nota="${esc(nf1.nota)}" data-serie="${esc(nf1.serie)}" data-pedido="${esc(p.pedido)}" title="Imprimir o DANFE da NF ${esc(nf1.nota)} (SPEDNFE)">DANFE</button>` + botao;
     const arrasta = !saiu && onde !== 'ent' && !soLeitura && !ocupado;
-    const obs = p.obsEntrega ? `<span class="m kb-obs" title="${esc(p.obsEntrega)}">📝 ${esc(p.obsEntrega.length > 70 ? p.obsEntrega.slice(0, 70) + '…' : p.obsEntrega)}</span>` : '';
+    const obs = this.obsKb(p);
     return `<article class="cartao kb${saiu && onde !== 'ent' ? ' feito' : ''}${onde === 'ent' && r.et === 'ent' ? ' feito' : ''}" data-ped="${p.recno}" tabindex="0" ${arrasta ? `draggable="true" data-arrasta="${p.recno}"` : ''} style="--cor:${ET[r.et].cor}">
       <span class="l1"><b class="mono">${esc(p.pedido)}</b>${pills.join('')}</span>
       <span class="cli" title="${esc(p.nome)}">${esc(p.fantasia || p.nome || '(sem nome)')}</span>
@@ -1431,30 +1540,29 @@ export class Painel {
     const fimFaixa = dias0[dias0.length - 1];
     const comFds = [...new Set(transito.map((r) => r.p.dataPrevisao).filter((d) => d && d > hj && d < fimFaixa && !dias0.includes(d)))];
     const dias = [...dias0, ...comFds].sort();
-    const porPrev = (a: Reg, b: Reg) => a.p.dataPrevisao.localeCompare(b.p.dataPrevisao) || a.p.pedido.localeCompare(b.p.pedido);
-    const atrasadas = transito.filter((r) => r.p.dataPrevisao && r.p.dataPrevisao < hj).sort(porPrev);
+    const atrasadas = transito.filter((r) => r.p.dataPrevisao && r.p.dataPrevisao < hj);
     const entreguesHoje = regs.filter((r) => r.et === 'ent' && r.entFinal === hj);
-    const doDia = (d: string) => {
-      const it = transito.filter((r) => r.p.dataPrevisao === d).sort((a, b) => a.p.pedido.localeCompare(b.p.pedido));
-      // hoje: tambem o que foi entregue hoje (de qualquer previsao), no fim
-      return d === hj ? [...it, ...entreguesHoje.sort((a, b) => a.p.pedido.localeCompare(b.p.pedido))] : it;
-    };
-    const depois = transito.filter((r) => r.p.dataPrevisao > fimFaixa).sort(porPrev);
-    const semPrev = transito.filter((r) => !r.p.dataPrevisao).sort((a, b) => (a.p.dataEnvio || '').localeCompare(b.p.dataEnvio || '') || a.p.pedido.localeCompare(b.p.pedido));
+    // hoje: tambem o que foi entregue hoje (de qualquer previsao); fica no fim (colKb com fimEnt)
+    const doDia = (d: string) => [...transito.filter((r) => r.p.dataPrevisao === d), ...(d === hj ? entreguesHoje : [])];
+    const depois = transito.filter((r) => r.p.dataPrevisao > fimFaixa);
+    const semPrev = transito.filter((r) => !r.p.dataPrevisao);
     const hoje = doDia(hj);
     const emTransitoHoje = hoje.filter((r) => r.et === 'env').length;
     const podeMover = !this.faltando.has(CAMPO.dataPrevisao);
     const SEMANA = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
     const rotDia = (d: string) => (d === hj ? `Hoje · ${fmtCurto(d)}` : `${SEMANA[(dt(d) as Date).getDay()]} · ${fmtCurto(d)}`);
-    const coluna = (id: string, dia: string, titulo: string, sub: string, cor: string, itens: Reg[], soltar: boolean) =>
-      `<section class="quadro kb-col" ${id ? `id="${id}"` : ''} ${soltar && podeMover ? `data-dia-ent="${dia}"` : ''} style="--cor:${cor}" aria-label="${esc(titulo)}">
-        <header><h2><span>${esc(titulo)}</span><span class="q num">${n0(itens.length)}</span></h2><p>${sub}</p></header>
-        <div class="lista">${itens.map((r) => this.cartaoEnt(r, dia, podeMover)).join('') || `<p class="muted vazio">${soltar && podeMover ? 'Arraste pedidos para cá.' : 'Nenhum pedido.'}</p>`}</div>
+    // ordem e filtro de cada coluna, iguais aos dos Quadros (02/12/2026); chave = tipo ou "e-dia:dia"
+    const coluna = (id: string, dia: string, titulo: string, sub: string, cor: string, todos: Reg[], soltar: boolean, chave: string) => {
+      const c = this.colKb(chave, titulo, todos, chave === 'e-dia:hoje');
+      return `<section class="quadro kb-col" ${id ? `id="${id}"` : ''} ${soltar && podeMover ? `data-dia-ent="${dia}"` : ''} style="--cor:${cor}" aria-label="${esc(titulo)}">
+        <header><h2><span>${esc(titulo)}</span><span class="q num">${n0(c.lista.length)}</span></h2><p>${sub}${c.nota}</p>${c.cab}</header>
+        <div class="lista">${c.lista.map((r) => this.cartaoEnt(r, dia, podeMover)).join('') || `<p class="muted vazio">${soltar && podeMover && !c.nota ? 'Arraste pedidos para cá.' : 'Nenhum pedido.'}</p>`}</div>
       </section>`;
+    };
     const kpi = (r: string, v: string, s: string, crit: boolean, alvo: string) =>
       `<button type="button" class="kpi${crit ? ' crit' : ''}" data-acao="ir" data-alvo="${alvo}"><div class="r">${r}</div><div class="v">${v}</div><div class="s">${s} · clique para ver</div></button>`;
     const cols = [
-      coluna('ent-atr', '', 'Atrasadas', 'previsão da transportadora já passou e sem entrega', '#b3261e', atrasadas, false),
+      coluna('ent-atr', '', 'Atrasadas', 'previsão da transportadora já passou e sem entrega', '#b3261e', atrasadas, false, 'e-atr'),
       ...dias.map((d) => {
         const it = doDia(d);
         const ent = it.filter((r) => r.et === 'ent').length;
@@ -1466,10 +1574,11 @@ export class Painel {
           d === hj ? '#0b6e99' : '#5b8db8',
           it,
           true,
+          `e-dia:${d === hj ? 'hoje' : d}`,
         );
       }),
-      coluna('', '', 'Depois', `previsão depois de ${fmtCurto(fimFaixa)}`, '#8a94a0', depois, false),
-      coluna('ent-sem', '', 'Sem previsão', 'enviados sem a data da transportadora · arraste para um dia', '#c8a400', semPrev, false),
+      coluna('', '', 'Depois', `previsão depois de ${fmtCurto(fimFaixa)}`, '#8a94a0', depois, false, 'e-depois'),
+      coluna('ent-sem', '', 'Sem previsão', 'enviados sem a data da transportadora · arraste para um dia', '#c8a400', semPrev, false, 'e-sem'),
     ].join('');
     return `${podeMover ? '' : '<p class="aviso">O campo da previsão de entrega (C5_ZDTPREV) não existe neste ambiente: a aba fica só para consulta.</p>'}
       <div class="resumo">
@@ -1482,6 +1591,13 @@ export class Painel {
         <header><h2>Entregas por dia</h2><p>Pedidos enviados e ainda sem entrega, no dia da previsão da transportadora (C5_ZDTPREV). Arraste o cartão para outro dia para mudar a previsão. "Entregue" grava a data de entrega de hoje (a nova data, quando houve reentrega). Os entregues hoje aparecem marcados na coluna de hoje. Clique no cartão para abrir o pedido.</p></header>
         <div class="kb-quadro">${cols}</div>
       </section>`;
+  }
+
+  /** Observacoes no cartao da Programacao e das Entregas: a da entrega e a do iFood (cortadas em 70) */
+  private obsKb(p: Pedido): string {
+    const linha = (rot: string, t: string | undefined) =>
+      t ? `<span class="m kb-obs" title="${esc(t)}">📝 ${rot}${esc(t.length > 70 ? t.slice(0, 70) + '…' : t)}</span>` : '';
+    return linha('', p.obsEntrega) + linha('<b>iFood:</b> ', p.obsIfood);
   }
 
   /** Cartao da aba Entregas. dia = data da coluna ('' = atrasadas, depois ou sem previsao) */
@@ -1508,7 +1624,7 @@ export class Painel {
       botao = `<button type="button" class="btn pri kb-btn" data-kb="entregue" data-rec="${p.recno}" ${ocupado ? 'disabled' : ''} title="Grava a data de entrega de hoje">${ocupado ? 'Gravando…' : 'Entregue'}</button>`;
     }
     const arrasta = !entregue && podeMover && !ocupado;
-    const obs = p.obsEntrega ? `<span class="m kb-obs" title="${esc(p.obsEntrega)}">📝 ${esc(p.obsEntrega.length > 70 ? p.obsEntrega.slice(0, 70) + '…' : p.obsEntrega)}</span>` : '';
+    const obs = this.obsKb(p);
     return `<article class="cartao kb${entregue ? ' feito' : ''}" data-ped="${p.recno}" tabindex="0" ${arrasta ? `draggable="true" data-arrasta-ent="${p.recno}"` : ''} style="--cor:${ET[r.et].cor}">
       <span class="l1"><b class="mono">${esc(p.pedido)}</b>${pills.join('')}</span>
       <span class="cli" title="${esc(p.nome)}">${esc(p.fantasia || p.nome || '(sem nome)')}</span>
@@ -1651,6 +1767,7 @@ export class Painel {
       { k: 'esp', t: 'Espécie', v: (r) => r.p.especie || '', tit: 'C5_ESPECI1 (do pedido, repete em cada item)' },
       { k: 'pliq', t: 'Peso líquido', v: (r) => r.p.pesoLiquido || 0, f: (v) => pesoTxt(Number(v)), dir: true, tit: 'C5_PESOL (do pedido, repete em cada item)' },
       { k: 'obs', t: 'Observações da entrega', v: (r) => r.p.obsEntrega || '', tit: 'C5_ZOBS' },
+      { k: 'obsifood', t: 'Observação iFood', v: (r) => r.p.obsIfood || '', tit: 'Observação iFood (ZLH)' },
       { k: 'pbru', t: 'Peso bruto', v: (r) => r.p.pesoBruto || 0, f: (v) => pesoTxt(Number(v)), dir: true, tit: 'C5_PBRUTO (do pedido, repete em cada item)' },
       { k: 'fnd', t: 'Frete não destacado', v: (r) => r.p.freteNaoDestacado, f: m, dir: true, tit: 'C5_ZFRETE (do pedido, repete em cada item)' },
       // pedido faturado em partes: o envio da NF do item (25/11/2026)
@@ -2090,6 +2207,7 @@ export class Painel {
               ${combo('indicador', 'Indicador de atraso', this.op('indicador'), p.indicador)}
               <div class="campo inteiro" id="lg-obsind" ${this.indOutros(p.indicador) ? '' : 'hidden'}><label for="f-obsIndicador">O que aconteceu? (indicador "Outros")</label><textarea id="f-obsIndicador" data-f="obsIndicador" rows="2" ${tam[CAMPO.obsIndicador] ? `maxlength="${tam[CAMPO.obsIndicador]}"` : ''} placeholder="Descreva o motivo do atraso" ${dis('obsIndicador')} ${tit('obsIndicador')}>${esc(p.obsIndicador || '')}</textarea></div>
               <div class="campo inteiro"><label for="f-obsEntrega">Observações da entrega</label><textarea id="f-obsEntrega" data-f="obsEntrega" rows="3" ${tam[CAMPO.obsEntrega] ? `maxlength="${tam[CAMPO.obsEntrega]}"` : ''} placeholder="Texto livre: horário de recebimento, contato, acesso…" ${dis('obsEntrega')} ${tit('obsEntrega')}>${esc(p.obsEntrega || '')}</textarea></div>
+              <div class="campo inteiro"><label for="f-obsIfood">Observação iFood</label><textarea id="f-obsIfood" data-f="obsIfood" rows="2" ${tam[CAMPO.obsIfood] ? `maxlength="${tam[CAMPO.obsIfood]}"` : ''} placeholder="Texto livre" ${dis('obsIfood', this.semIfood)} ${this.semIfood && !falta('obsIfood') ? 'title="Compile o RESTLOGREL.tlpp 2026-12-02a para gravar a observação iFood"' : tit('obsIfood')}>${esc(p.obsIfood || '')}</textarea></div>
             </fieldset>
             ${r.envs.length ? `<div id="lg-envios">${this.enviosHtml(r)}</div>` : ''}
             ${comCustos ? `<div id="lg-custos">${this.custosHtml(r)}</div>` : ''}
@@ -2308,6 +2426,7 @@ export class Painel {
             ] as [string, 'txt' | 'num' | 'data', (r: Reg) => string | number][])),
         ['Cobrado − custo', 'num', (r) => (r.custo ? Math.round((r.cobrado - r.custo) * 100) / 100 : '')],
         ['Observações da entrega', 'txt', (r) => r.p.obsEntrega || ''],
+        ['Observação iFood', 'txt', (r) => r.p.obsIfood || ''],
         ['Mensagem para a nota', 'txt', (r) => r.p.mensagemNota || ''],
         ['Informação faltando', 'txt', (r) => r.pend.map((k) => PEND_TXT[k][1]).join(', ')],
       ];
@@ -2796,6 +2915,7 @@ export class Painel {
     const out: Record<string, string | number> = {};
     Object.keys(f).forEach((k) => {
       if (this.faltando.has(CAMPO[k as keyof PedidoEdicao])) return;
+      if (k === 'obsIfood' && this.semIfood) return;
       const a = atual[k] ?? '';
       const v = f[k];
       if (typeof a === 'number' ? Math.abs(a - Number(v)) > 0.0001 : String(a) !== String(v)) out[k] = v;
@@ -2878,6 +2998,7 @@ export class Painel {
       dataReembolso: p.dataReembolso || '',
       obsFinal: (p.obsFinal || '').replace(/\r\n?/g, '\n').trim(),
       obsIndicador: (p.obsIndicador || '').replace(/\r\n?/g, '\n').trim(),
+      obsIfood: (p.obsIfood || '').replace(/\r\n?/g, '\n').trim(),
     };
   }
 
@@ -3673,6 +3794,19 @@ export class Painel {
       if (oq) {
         this.e.ordQuadro[oq] = t.value;
         guardar('ord-quadro', this.e.ordQuadro);
+        this.desenhar();
+        return;
+      }
+      // Programacao e Entregas: filtro e ordem de cada coluna (02/12/2026)
+      const fk = t.dataset?.['filtroKb'];
+      const ok = t.dataset?.['ordKb'];
+      if (fk || ok) {
+        if (fk) this.e.fKb[fk] = t.value;
+        if (ok) {
+          this.e.ordKb[ok] = t.value;
+          guardar('ord-kb', this.e.ordKb);
+        }
+        if ((fk || ok) === 'p-sem') this.limSemProg = LIMITE_CARTOES;
         this.desenhar();
         return;
       }

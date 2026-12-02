@@ -133,6 +133,11 @@
 //   outro); "outro motivo" exige a observacao; reembolso so no extravio; data
 //   do reembolso so com Reembolsado.
 //
+// OBSERVACAO IFOOD (2026-12-02a, pedido do usuario): "obsIfood", texto livre
+//   em todos os pedidos (bloco Envio e entrega da tela). Fica na ZLH, como as
+//   outras observacoes (ZLH_CAMPO = OBSIFOOD, texto no ZLH_OBS, ate o tamanho
+//   do ZLH_OBS): nenhum campo novo, nada para criar no dicionario. Sem regra.
+//
 // TIPO DO FRETE (2026-11-25b, pedido do usuario): C5_TPFRETE ("tipoFrete",
 //   combo do SX3 em opcoes.tipoFrete: C CIF, F FOB, T terceiros, R remetente,
 //   D destinatario, S sem frete). Grupo COM: so antes da NF, como a
@@ -162,7 +167,7 @@
 
 Namespace Videosoft.Logistica.Pedidos
 
-#define LG_VERSAO     "2026-11-25b"
+#define LG_VERSAO     "2026-12-02a"
 // Combos da finalizacao sem entrega (gravados na ZLH, nao no SX3)
 #define FIN_MOTIVOS   "E=Extravio;P=Enviado em outro pedido;O=Outro motivo"
 #define FIN_REEMB     "P=Pendente;S=Reembolsado;N=Sem reembolso"
@@ -1409,6 +1414,8 @@ Static Function CamposZlh()
    aAdd(a, {"dataReembolso",  "REEMBDT", "D", "Data do reembolso"})
    aAdd(a, {"obsFinal",       "FINOBS",  "M", "Observacao da finalizacao"})
    aAdd(a, {"obsIndicador",   "OBSIND",  "M", "Indicador: o que aconteceu"})
+   // 2026-12-02a: observacao iFood, texto livre em todos os pedidos (pedido do usuario)
+   aAdd(a, {"obsIfood",       "OBSIFOOD","M", "Observacao iFood"})
 Return a
 
 // Valor da tela -> valor cru gravado no ZLH_OBS ("" limpa). Erro em cErro.

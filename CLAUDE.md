@@ -4,7 +4,7 @@ Tela PO UI dentro do Protheus para a logística acompanhar e editar os pedidos d
 
 | Parte | Arquivo | Vai para o RPO |
 |---|---|---|
-| API | `API/RESTLOGREL.tlpp` (`getVsLogPedidos`, `putVsLogPedido`, `postVsLogBusca`, `postVsLogCusto`, `getVsLogHistorico`, `getVsLogRevDiag`, `postVsLogEnvio`), versão `LG_VERSAO` = `2026-11-25b` | sim |
+| API | `API/RESTLOGREL.tlpp` (`getVsLogPedidos`, `putVsLogPedido`, `postVsLogBusca`, `postVsLogCusto`, `getVsLogHistorico`, `getVsLogRevDiag`, `postVsLogEnvio`), versão `LG_VERSAO` = `2026-12-02a` | sim |
 | Tabelas | `COMPAT/LOGRELUPD.prw` (`U_LOGRELUPD`): campos `C5_Z*` (Exportar/Importar) e, desde 19/11/2026, as tabelas ZLC/ZLH (opção Tabelas + carga inicial) | sim |
 | Menu | `LOGRELAPP/LOGRELAPP.PRW` (`U_LOGRELAPP` → `FwCallApp("logrel")`) | sim |
 | Tela | `app/` (Angular 21, PO UI 21.36, `@totvs/protheus-lib-core` 21.1.4) → `app/dist/<ambiente>/logrel.app` | sim (recurso) |
@@ -370,7 +370,19 @@ A tela substitui o passo 4: a data de saída (`C5_FECENT`) põe o pedido na aba 
   - O card "Entregas previstas para hoje" da Programação continua lá.
   - Testado com a API falsa e Edge headless: 14 verificações ok, sem erro de JavaScript, celular sem rolagem lateral da página. Pacotes regerados em 25/11. **Não testado no Protheus.**
 
+- **02/12/2026, pedido do usuário: ordem e filtro por coluna na Programação e nas Entregas + Observação iFood** (API `2026-12-02a` + `logrel.app` + planilha).
+  - **Ordem e filtro por coluna** ("igual ao que temos na aba Quadros, por card"): cada coluna das duas abas tem o seletor de ordem e o filtro "Mostrar todos / Com informação faltando / cada pendência", com contagem, como nos Quadros.
+    - `ORD_KB` (opções por tipo de coluna: `p-nao`, `p-dia`, `p-depois`, `p-sem`, `e-atr`, `e-dia`, `e-depois`, `e-sem`). A **1ª opção é a ordem que a coluna já tinha**; todas têm "Emissão: mais novos primeiro" e "mais antigos primeiro", e as das Entregas têm também envio e previsão. Data vazia vai para o fim (`porData`).
+    - Chave da coluna = tipo, e nos dias `tipo:hoje` ou `tipo:AAAA-MM-DD` (cada dia com a sua escolha). A ordem fica no navegador (`logrel-ord-kb`; dias que passaram saem ao abrir); o filtro não é guardado, como o dos Quadros.
+    - `colKb()` aplica as duas; `selPend()` monta o filtro e agora é usado também pelos Quadros (sem mudança visível). A coluna de hoje das Entregas mantém os entregues hoje no fim, em qualquer ordem. O "Não saíram" mantém a caixa de texto, e as duas filtragens se somam. "Sem programação" volta ao limite de 60 ao trocar a ordem ou o filtro.
+    - `desenhar()` preserva a rolagem lateral do kanban na mesma aba (`telaDesenhada`). **Não pôr `data-tela` no conteúdo**: o clique usa `closest('[data-tela]')` para as abas e todo clique virava troca de aba (achado no teste).
+  - **Observação iFood** (`obsIfood`): texto livre em **todos os pedidos**, no grupo **Envio e entrega** da gaveta, logo abaixo das observações da entrega. Escolha do usuário: **na ZLH**, como as outras observações (`CamposZlh`: `ZLH_CAMPO = OBSIFOOD`, tipo M, até o tamanho do `ZLH_OBS`, C 250). Nada para criar no dicionário. Sem regra.
+    - Aparece também nos cartões da Programação e das Entregas ("iFood: …", `obsKb`), na busca, na Lista, no Exportar XLSX (aba Pedidos) e na **planilha Google** (aba Pedidos, depois de "Observações da entrega"; pedido do usuário).
+    - Com API anterior à `2026-12-02a`, o campo fica desligado (`semIfood`), sem desligar as outras observações da ZLH.
+  - Testado com a API falsa (`mock5` com a data de hoje, a versão `2026-12-02a` e `obsIfood`) e Chrome headless: 28 verificações ok (filtros dos Quadros sem regressão; 9 colunas com ordem em cada aba; ordem padrão igual à de antes; emissão nova/antiga; ordem guardada; filtro com "filtrado de"; rolagem lateral mantida; entregues hoje no fim; gaveta com o campo e PUT só com `{"obsIfood": …}`; coluna na Lista; celular sem rolagem lateral; sem erro de JavaScript). A planilha só passou pelo `node --check`. Pacotes regerados em 02/12. **Não testado no Protheus.**
+
 ## Pendências
+- **02/12/2026:** compilar `RESTLOGREL.tlpp` `2026-12-02a` (na homologação, **no ambiente `romulo`**) e o `logrel.app` (o de 02/12 já inclui a aba Entregas de 25/11). Depois na produção. Colar o `planilha/Codigo.gs` novo no Apps Script. Conferir: gravar uma Observação iFood e vê-la no Histórico.
 - **25/11/2026 (6ª):** compilar o `logrel.app` novo (aba Entregas) na homologação e depois na produção. A API não muda.
 - **25/11/2026, produção:** ~~criar o `7=Outros` no `C5_ZINDICA`~~ (feito pelo usuário em 25/11); finalizar o 000650 e o 003050 como extravio; colar o `planilha/Codigo.gs` atual no Apps Script.
 - **25/11/2026 (3ª):** compilar `RESTLOGREL.tlpp` `2026-11-25b` e o `logrel.app` (homologação e depois produção) e colar o `planilha/Codigo.gs` novo. Conferir se o `X3_CBOX` do `C5_TPFRETE` traz as 6 opções.

@@ -186,6 +186,8 @@ export interface Pedido {
   obsFinal?: string;
   /** o que aconteceu, quando o indicador de atraso e "Outros" (ZLH) */
   obsIndicador?: string;
+  /** Observacao iFood (texto livre, todos os pedidos): linha OBSIFOOD da ZLH; API >= 2026-12-02a */
+  obsIfood?: string;
   /** C5_MENNOTA: mensagem para a nota (so leitura); API >= 2026-11-23a */
   mensagemNota?: string;
   /** Endereco do cliente de entrega (A1_END, A1_COMPLEM, A1_BAIRRO, A1_CEP; A2_* na devolucao); API >= 2026-11-23a */
@@ -269,6 +271,8 @@ export interface PedidoEdicao {
   dataReembolso?: string;
   obsFinal?: string;
   obsIndicador?: string;
+  /** Observacao iFood: linha OBSIFOOD da ZLH (API >= 2026-12-02a) */
+  obsIfood?: string;
 }
 
 @Injectable({ providedIn: 'root' })

@@ -504,6 +504,7 @@ function colunasPedidos_(ctx) {
     .concat([
       ["Cobrado − custo", "moeda", (r) => (r.custo ? r2_(r.cobrado - r.custo) : "")],
       ["Observações da entrega", "gen", (r) => r.p.obsEntrega || ""],
+      ["Observação iFood", "gen", (r) => r.p.obsIfood || ""],
       ["Mensagem para a nota", "gen", (r) => r.p.mensagemNota || ""],
       ["Informação faltando", "gen", (r) => r.pend.map((k) => PEND_TXT[k]).join(", ")],
     ]);
