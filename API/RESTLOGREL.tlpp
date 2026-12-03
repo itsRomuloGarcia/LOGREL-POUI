@@ -177,6 +177,18 @@
 //   Desde esta versao cada pedido do GET tambem traz "cgc" (CNPJ/CPF do
 //   cliente) e cada item "residuo" (C6_BLQ = R) e "cfop" (C6_CF).
 //
+// RASTREIO NA JAMEF (2026-12-03a, pedido do usuario em 03/12/2026):
+//   GET /logistica/rastreio/jamef?pedido=NNNNNN&nf=NNNNNNNNN&serie=S
+//   Eventos da transportadora Jamef para UMA nota do pedido (a tela chama por
+//   clique: a Jamef aceita 1 consulta a cada 2 s por IP). Confere que a NF e
+//   do pedido (SD2) e que a transportadora da NF (F2_TRANSP) ou do pedido
+//   (C5_TRANSP) e a Jamef (SA4: raiz do CNPJ LG_JAMEF_RAIZ ou "JAMEF" no
+//   nome), e chama o U_JAMEFRAS (fonte JAMEFAPI.tlpp, pasta C:\totvs\API-JAMEF)
+//   com o CNPJ da empresa como remetente. A resposta repassa o "rastreamento"
+//   da Jamef SEM o valor do frete (frete.valorFrete sai: o rastreio nao mostra
+//   valores). A rota /rastreio ganhou "jamef" (codigos da SA4 que sao a
+//   Jamef) e "jamefAtivo" (JAMEFAPI compilado), para a tela mostrar o botao.
+//
 // Acesso: SEM a trava U_VSAPIACE/MV_VSAPUSR desde 2026-11-18a, por pedido do
 // usuario (18/11/2026). Quem abre a tela pelo menu (U_LOGRELAPP) usa a API.
 // Nao depende mais do VSACESSO.tlpp.
@@ -185,7 +197,7 @@
 
 Namespace Videosoft.Logistica.Pedidos
 
-#define LG_VERSAO     "2026-12-02b"
+#define LG_VERSAO     "2026-12-03a"
 // Combos da finalizacao sem entrega (gravados na ZLH, nao no SX3)
 #define FIN_MOTIVOS   "E=Extravio;P=Enviado em outro pedido;O=Outro motivo"
 #define FIN_REEMB     "P=Pendente;S=Reembolsado;N=Sem reembolso"
@@ -203,6 +215,8 @@ Namespace Videosoft.Logistica.Pedidos
 // Rastreio (2026-12-02b): periodo da busca por CPF/CNPJ e nome, e limite
 #define LG_RAST_DIAS  60
 #define LG_RAST_MAX   50
+// Jamef (2026-12-03a): raiz do CNPJ (Jamef Transportes, Contagem/MG)
+#define LG_JAMEF_RAIZ "20147617"
 
 /*/{Protheus.doc} getVsLogPedidos
 Pedidos de entrega: todos os sem nota + os com nota (TES de saida com estoque) do periodo.
@@ -960,6 +974,8 @@ Static Function Rastreio()
       jResp["maisResultados"]  := lMais
       jResp["opcoes"]          := jOpc
       jResp["transportadoras"] := Transportadoras()
+      jResp["jamef"]           := TranspJamef()
+      jResp["jamefAtivo"]      := FindFunction("U_JAMEFRAS")
       jResp["total"]           := Len(aSaida)
       jResp["pedidos"]         := aSaida
       jRet := oRest:setStatusResponse(200, jResp:ToJson())
@@ -981,6 +997,258 @@ Static Function Rastreio()
       jRet := BuildErro(500, "ERRO_INTERNO", "Erro inesperado.")
    EndIf
 Return jRet
+
+/*/{Protheus.doc} getVsLogRastJamef
+Eventos da Jamef para uma NF do pedido (rastreio da transportadora).
+@type function
+@author Romulo Garcia
+@since 03/12/2026
+@queryparam pedido, Character, numero do pedido (C5_NUM)
+@queryparam nf, Character, numero da NF (com ou sem zeros)
+@queryparam serie, Character, serie da NF
+/*/
+@Get("/api/v1/vs-financial-data/logistica/rastreio/jamef")
+User Function getVsLogRastJamef() as Logical
+Return RastJamef()
+
+Static Function RastJamef()
+   Local jQuery      := Nil
+   Local jResp       := JsonObject():New()
+   Local jF          := JsonObject():New()
+   Local jJ          := Nil
+   Local jRet        := Nil
+   Local bErrOld     := ErrorBlock({|oE| Break(oE) })
+   Local oErrCap     := Nil
+   Local cEtapa      := "00-inicio"
+   Local lRespondido := .F.
+   Local cPed        := ""
+   Local cNf         := ""
+   Local cSerie      := ""
+   Local cErroJ      := ""
+   Local cAlAberto   := ""
+   Local aNota       := {}
+   Local aJam        := {}
+   Local aRast       := {}
+   Local nStatus     := 0
+
+   oRest:setKeyHeaderResponse("Content-Type", "application/json; charset=UTF-8")
+   oRest:setKeyHeaderResponse("Access-Control-Allow-Origin", "*")
+
+   Begin Sequence
+      jQuery := oRest:getQueryRequest()
+      If ValType(jQuery) != "J" .and. ValType(jQuery) != "O"
+         jQuery := JsonObject():New()
+      EndIf
+
+      cEtapa := "01-parametros"
+      cPed   := Digitos(SStr(jQuery["pedido"]))
+      cNf    := Digitos(SStr(jQuery["nf"]))
+      cSerie := Upper(AllTrim(SStr(jQuery["serie"])))
+      If Empty(cPed) .or. Len(cPed) > TamSX3("C5_NUM")[1] .or. Empty(cNf) .or. Len(cNf) > TamSX3("F2_DOC")[1] .or. ;
+            Len(cSerie) > TamSX3("F2_SERIE")[1]
+         jRet := BuildErro(400, "PARAMETROS", "Informe o pedido, a nota fiscal e a serie.")
+         lRespondido := .T.
+         Break
+      EndIf
+      cPed := PadL(cPed, TamSX3("C5_NUM")[1], "0")
+      cNf  := PadL(cNf, TamSX3("F2_DOC")[1], "0")
+
+      cEtapa := "02-nota"
+      aNota := NotaDoPedido(cPed, cNf, cSerie, @cAlAberto)
+      If Len(aNota) == 0
+         jRet := BuildErro(404, "NF_NAO_ENCONTRADA", "A NF " + cNf + " serie " + cSerie + " nao e do pedido " + cPed + ".")
+         lRespondido := .T.
+         Break
+      EndIf
+      aJam := TranspJamef()
+      If aScan(aJam, aNota[1]) == 0 .and. aScan(aJam, aNota[2]) == 0
+         jRet := BuildErro(409, "NAO_JAMEF", "A transportadora desta NF nao e a Jamef.")
+         lRespondido := .T.
+         Break
+      EndIf
+      If !FindFunction("U_JAMEFRAS")
+         jRet := BuildErro(501, "JAMEF_NAO_COMPILADO", "A integracao com a Jamef (JAMEFAPI.tlpp) nao esta compilada neste ambiente.")
+         lRespondido := .T.
+         Break
+      EndIf
+
+      cEtapa := "03-jamef"
+      jF["documentoRemetente"] := CnpjEmpresa()
+      jF["numeroNotaFiscal"]   := SemZeros(cNf)
+      jF["serieNotaFiscal"]    := AllTrim(cSerie)
+      jJ := U_JAMEFRAS(jF, @cErroJ)
+      If ValType(jJ) != "J"
+         jRet := BuildErro(502, "JAMEF_ERRO", "Jamef: " + Ascii(cErroJ))
+         lRespondido := .T.
+         Break
+      EndIf
+      nStatus := IIf(ValType(jJ["status"]) == "N", jJ["status"], 0)
+      If nStatus == 429
+         jRet := BuildErro(429, "JAMEF_LIMITE", "A Jamef aceita 1 consulta a cada 2 segundos e estava ocupada. Tente de novo em alguns segundos.")
+         lRespondido := .T.
+         Break
+      EndIf
+      If nStatus != 404 .and. (nStatus < 200 .or. nStatus > 299)
+         jRet := BuildErro(502, "JAMEF_ERRO", "Jamef respondeu HTTP " + cValToChar(nStatus) + ": " + Ascii(MsgJamef(jJ)))
+         lRespondido := .T.
+         Break
+      EndIf
+
+      cEtapa := "04-resposta"
+      If nStatus != 404
+         aRast := RastSemValor(jJ["dado"])
+      EndIf
+      jResp["versao"]          := LG_VERSAO
+      jResp["consultadoEm"]    := IsoOut(DToS(Date())) + " " + Time()
+      jResp["pedido"]          := cPed
+      jResp["nf"]              := cNf
+      jResp["serie"]           := cSerie
+      jResp["encontrado"]      := Len(aRast) > 0
+      jResp["mensagem"]        := SStr(jJ["mensagem"])
+      jResp["idCorrelacao"]    := SStr(jJ["idCorrelacao"])
+      jResp["rastreamento"]    := aRast
+      jRet := oRest:setStatusResponse(200, jResp:ToJson())
+      lRespondido := .T.
+
+   Recover Using oErrCap
+      If !Empty(cAlAberto) .and. Select(cAlAberto) > 0
+         (cAlAberto)->(DbCloseArea())
+      EndIf
+      oRest:setKeyHeaderResponse("X-Erro-Etapa", cEtapa)
+      If !lRespondido
+         jRet := BuildErro(500, "ERRO_INTERNO", "etapa=[" + cEtapa + "] " + TxtErro(oErrCap))
+         lRespondido := .T.
+      EndIf
+   End Sequence
+
+   ErrorBlock(bErrOld)
+   If !lRespondido
+      jRet := BuildErro(500, "ERRO_INTERNO", "Erro inesperado.")
+   EndIf
+Return jRet
+
+// {F2_TRANSP, C5_TRANSP} da NF do pedido (SD2 liga a NF ao pedido) ou {}
+Static Function NotaDoPedido(cPed, cNf, cSerie, cAlAberto)
+   Local aRet   := {}
+   Local cQuery := ""
+   Local cAl    := ""
+   Local oStmt  := Nil
+   cQuery := "SELECT SF2.F2_TRANSP AS TRNF, SC5.C5_TRANSP AS TRPED "
+   cQuery += "FROM " + RetSqlName("SF2") + " SF2 "
+   cQuery += "JOIN " + RetSqlName("SC5") + " SC5 ON SC5.C5_FILIAL = ? AND SC5.C5_NUM = ? AND SC5.D_E_L_E_T_ = ' ' "
+   cQuery += "WHERE SF2.F2_FILIAL = ? AND SF2.F2_DOC = ? AND SF2.F2_SERIE = ? AND SF2.D_E_L_E_T_ = ' ' "
+   cQuery += "  AND EXISTS (SELECT 1 FROM " + RetSqlName("SD2") + " SD2 "
+   cQuery += "               WHERE SD2.D2_FILIAL = SF2.F2_FILIAL AND SD2.D2_DOC = SF2.F2_DOC "
+   cQuery += "                 AND SD2.D2_SERIE = SF2.F2_SERIE AND SD2.D2_PEDIDO = SC5.C5_NUM AND SD2.D_E_L_E_T_ = ' ') "
+   oStmt := FWExecStatement():New(cQuery)
+   oStmt:SetString(1, FWxFilial("SC5"))
+   oStmt:SetString(2, cPed)
+   oStmt:SetString(3, FWxFilial("SF2"))
+   oStmt:SetString(4, cNf)
+   oStmt:SetString(5, PadR(cSerie, TamSX3("F2_SERIE")[1]))
+   cAl := oStmt:OpenAlias(GetNextAlias())
+   If Empty(cAl) .or. Select(cAl) == 0
+      oStmt:Destroy()
+      UserException("Nao foi possivel consultar a NF.")
+   EndIf
+   cAlAberto := cAl
+   If !(cAl)->(Eof())
+      aRet := {AllTrim((cAl)->TRNF), AllTrim((cAl)->TRPED)}
+   EndIf
+   (cAl)->(DbCloseArea())
+   oStmt:Destroy()
+   cAlAberto := ""
+Return aRet
+
+// Codigos da SA4 que sao a Jamef: raiz do CNPJ ou "JAMEF" no nome
+Static Function TranspJamef()
+   Local aRet   := {}
+   Local cQuery := ""
+   Local cAl    := GetNextAlias()
+   Local oStmt  := Nil
+   cQuery := "SELECT A4_COD FROM " + RetSqlName("SA4") + " "
+   cQuery += "WHERE (A4_FILIAL = ? OR A4_FILIAL = ' ') AND D_E_L_E_T_ = ' ' "
+   cQuery += "  AND (A4_CGC LIKE ? OR UPPER(A4_NOME) LIKE '%JAMEF%' OR UPPER(A4_NREDUZ) LIKE '%JAMEF%') "
+   oStmt := FWExecStatement():New(cQuery)
+   oStmt:SetString(1, FWxFilial("SA4"))
+   oStmt:SetString(2, LG_JAMEF_RAIZ + "%")
+   cAl := oStmt:OpenAlias(cAl)
+   If !Empty(cAl) .and. Select(cAl) > 0
+      Do While !(cAl)->(Eof())
+         aAdd(aRet, AllTrim((cAl)->A4_COD))
+         (cAl)->(DbSkip())
+      EndDo
+      (cAl)->(DbCloseArea())
+   EndIf
+   oStmt:Destroy()
+Return aRet
+
+// CNPJ da empresa/filial logada (remetente das notas de saida)
+Static Function CnpjEmpresa()
+   Local cCgc := ""
+   If Select("SM0") > 0
+      cCgc := AllTrim(SM0->M0_CGC)
+   EndIf
+Return Digitos(cCgc)
+
+Static Function SemZeros(cNum)
+   Do While Len(cNum) > 1 .and. Left(cNum, 1) == "0"
+      cNum := SubStr(cNum, 2)
+   EndDo
+Return cNum
+
+// dado[].rastreamento[] da Jamef numa lista so, sem o valor do frete
+Static Function RastSemValor(aDado)
+   Local aRet := {}
+   Local aR   := {}
+   Local jR   := Nil
+   Local nI   := 0
+   Local nJ   := 0
+   If ValType(aDado) != "A"
+      Return aRet
+   EndIf
+   For nI := 1 to Len(aDado)
+      If ValType(aDado[nI]) != "J"
+         Loop
+      EndIf
+      aR := aDado[nI]["rastreamento"]
+      If ValType(aR) != "A"
+         Loop
+      EndIf
+      For nJ := 1 to Len(aR)
+         jR := aR[nJ]
+         If ValType(jR) != "J"
+            Loop
+         EndIf
+         If ValType(jR["frete"]) == "J"
+            jR["frete"]:DelName("valorFrete")
+         EndIf
+         aAdd(aRet, jR)
+      Next nJ
+   Next nI
+Return aRet
+
+// mensagem do erro da Jamef (+ detalhes e idCorrelacao)
+Static Function MsgJamef(jJ)
+   Local cMsg := SStr(jJ["mensagem"])
+   If ValType(jJ["erros"]) == "A" .and. Len(jJ["erros"]) > 0 .and. ValType(jJ["erros"][1]) == "J"
+      If !Empty(SStr(jJ["erros"][1]["detalhes"]))
+         cMsg += IIf(Empty(cMsg), "", " - ") + SStr(jJ["erros"][1]["detalhes"])
+      EndIf
+   EndIf
+   If !Empty(SStr(jJ["idCorrelacao"]))
+      cMsg += " (idCorrelacao " + SStr(jJ["idCorrelacao"]) + ")"
+   EndIf
+Return IIf(Empty(cMsg), "sem detalhes", cMsg)
+
+// Texto vindo da Jamef (UTF-8) em ASCII, para o header X-Erro
+Static Function Ascii(cTxt)
+   Local xD := DecodeUTF8(cTxt)
+   Local cR := IIf(ValType(xD) == "C" .and. !Empty(xD), xD, cTxt)
+   If FindFunction("FWNOACCENT")
+      cR := FwNoAccent(cR)
+   EndIf
+Return cR
 
 // Texto da busca em maiusculas e sem acento (a tela ja manda assim; aqui e
 // a garantia para quem chama a API direto)
