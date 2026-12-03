@@ -42,6 +42,7 @@ export class App implements AfterViewInit, OnDestroy {
         salvarEnvio: (d) => this.guardarErro('Salvar envio', firstValueFrom(this.log.salvarEnvio(d))),
         historico: (p) => this.guardarErro('Histórico do pedido', firstValueFrom(this.log.historico(p))).then((r) => r?.historico || []),
         buscarPedidos: (n) => this.guardarErro('Buscar pedidos', firstValueFrom(this.log.buscarPedidos(n))).then((r) => r?.pedidos || []),
+        jamef: (p, nf, s) => this.guardarErro('Rastreio na Jamef', firstValueFrom(this.log.jamef(p, nf, s))),
         mensagemErro: (e) => mensagemErro(e),
         diagnostico: () => firstValueFrom(this.log.baseRest$).then((b) => this.diagnostico(b)),
         fechar: this.dentroProtheus() ? () => this.proConfig.callAppClose() : null,

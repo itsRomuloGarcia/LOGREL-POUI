@@ -1,7 +1,7 @@
 import * as G from './graficos';
 import { autoMapa, baixar, celulaCsv, dataIso, Destino, DESTINOS, DESTINOS_IMP, lerArquivo, lerTabela, numBR, numPedido, opcaoDe, semValor, simNao } from './importar';
 import { AbaXlsx, baixar as baixarXlsx, gerarXlsx } from './xlsx';
-import { Custo, CustoEdicao, EnvioEdicao, HistLinha, ItemPedido, LogResposta, Opcao, Pedido, PedidoEdicao } from './log.service';
+import { Custo, CustoEdicao, EnvioEdicao, EventoJamef, HistLinha, ItemPedido, JamefResposta, LocalJamef, LogResposta, Opcao, Pedido, PedidoEdicao, RastreamentoJamef } from './log.service';
 
 // Tela Logistica (pedidos de entrega): Quadros (previstos, faturados, enviados,
 // entregues), Lista completa (um item por linha, com exportacao) e Indicadores.
@@ -25,6 +25,8 @@ export interface Api {
   historico(pedido: string): Promise<HistLinha[]>;
   /** Pedidos pelo numero, sem filtro (importacao de pedido que nao veio na consulta) */
   buscarPedidos(pedidos: string[]): Promise<Pedido[]>;
+  /** Eventos da Jamef para uma NF (rota /rastreio/jamef, a mesma do LOGRASTRO) */
+  jamef(pedido: string, nf: string, serie: string): Promise<JamefResposta>;
   mensagemErro(e: unknown): string;
   diagnostico(): Promise<string>;
   fechar: (() => void) | null;
@@ -410,6 +412,17 @@ const normal = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toUpper
 const MESES = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
 const rotMes = (m: string) => `${MESES[+m.slice(5, 7) - 1]}/${m.slice(2, 4)}`;
 const numTxt = (n: number) => (n ? n.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '');
+/** NF sem os zeros a esquerda (000000786 -> 786) */
+const nfCurta = (nf: string) => (nf || '').replace(/^0+(?=\d)/, '');
+/** Data e hora da Jamef (AAAA-MM-DDTHH:MM:SS) -> dd/mm/aaaa hh:mm */
+const fmtHora = (s?: string) => {
+  const d = fmt(s || '');
+  const h = (s || '').slice(11, 16);
+  return d ? `${d}${/^\d\d:\d\d$/.test(h) ? ` ${h}` : ''}` : '';
+};
+const localTxt = (l?: LocalJamef) => [l?.cidade, l?.uf].filter(Boolean).join('/');
+/** So links http(s) viram link (o texto vem de fora) */
+const urlSegura = (u?: string) => (/^https?:\/\//i.test(u || '') ? (u as string) : '');
 /** Intervalos da atualizacao automatica (minutos; 0 = desligada), igual ao RX Pedidos (24/11/2026) */
 const AUTO_OPCOES: [number, string][] = [[0, 'Desligada'], [5, '5 min'], [10, '10 min'], [15, '15 min']];
 
@@ -523,6 +536,8 @@ export class Painel {
   private custoNf = '';
   /** envio (indice em r.envs) sendo gravado */
   private salvandoEnvio = -1;
+  /** Consulta da Jamef em andamento (so a ultima desenha) */
+  private seqJamef = 0;
   /** NFs "junto com o 1o envio" que o usuario abriu para registrar um envio separado */
   private readonly separar = new Set<string>();
   /** janela do Exportar XLSX (aberta) */
@@ -1689,20 +1704,89 @@ export class Painel {
       .join('')}</ul>`;
   }
 
-  /** Gaveta: cada NF do pedido com o DANFE (pedido do usuario, 15/11/2026; a carta de correcao saiu em 16/11) */
-  private barraNotas(p: Pedido): string {
+  /** Gaveta: cada NF do pedido com o DANFE (pedido do usuario, 15/11/2026; a carta de correcao saiu em 16/11)
+   *  e, quando a transportadora da NF e a Jamef, o "Rastrear na Jamef" (03/12/2026) */
+  private barraNotas(r: Reg): string {
+    const p = r.p;
     const notas = this.notasDe(p);
     if (!notas.length) return '';
     const fora = !this.api.nota;
     return `<div class="nf-barra">${notas
       .map((n) => {
         const attrs = `data-nota="${esc(n.nota)}" data-serie="${esc(n.serie)}" data-pedido="${esc(p.pedido)}" ${fora ? 'disabled title="Só com a tela aberta pelo Protheus"' : ''}`;
+        const jamef = this.nfJamef(r, n.nota)
+          ? `<button type="button" class="btn" data-jamef="${esc(n.nota)}" data-serie="${esc(n.serie)}" data-pedido="${esc(p.pedido)}" title="Eventos da transportadora para esta NF">Rastrear na Jamef</button>`
+          : '';
         return `<div class="nf-item">
           <span class="nf-id"><b>NF ${esc(n.nota)}</b>${n.serie ? ` · série ${esc(n.serie)}` : ''}${n.data ? ` · ${fmt(n.data)}` : ''}</span>
-          <span class="nf-bts"><button type="button" class="btn pri" data-nf="danfe" ${attrs}>Imprimir DANFE</button></span>
+          <span class="nf-bts">${jamef}<button type="button" class="btn pri" data-nf="danfe" ${attrs}>Imprimir DANFE</button></span>
         </div>`;
       })
       .join('')}${fora ? '<p class="nota">O DANFE abre a rotina da SPEDNFE e só funciona com a tela aberta pelo menu do Protheus.</p>' : ''}</div>`;
+  }
+
+  // ---------- Rastreio na Jamef (03/12/2026, pedido do usuario: "igual a LOGRASTRO") ----------
+  /** A transportadora da NF (envio da NF, a da propria NF ou a do pedido) e a Jamef e o JAMEFAPI esta compilado */
+  private nfJamef(r: Reg, nf: string): boolean {
+    const lista = this.resp?.jamefAtivo ? this.resp.jamef || [] : [];
+    if (!lista.length) return false;
+    const env = r.envs.find((e) => e.nf === nf);
+    const daNf = (r.p.envios || []).find((e) => e.nf === nf)?.transportadoraNf || '';
+    return [env?.transportadora, daNf, r.p.transportadora].some((c) => !!c && lista.includes(c));
+  }
+
+  private async abrirJamef(pedido: string, nf: string, serie: string): Promise<void> {
+    const cab = `<header class="jm-cab"><h2>Jamef · NF ${esc(nfCurta(nf))}${serie ? ` série ${esc(serie)}` : ''}</h2><p>Pedido ${esc(pedido)} · eventos da transportadora</p></header>`;
+    const pe = '<footer><button type="button" class="btn" data-acao="fechar-modal">Fechar</button></footer>';
+    const abrir = (corpo: string) => {
+      this.el.camada.querySelectorAll('.modal, .fundo-modal').forEach((m) => m.remove());
+      this.el.camada.insertAdjacentHTML('beforeend', `<div class="fundo fundo-modal" data-acao="fechar-modal"></div><div class="modal jamef" role="dialog" aria-modal="true" aria-label="Rastreio na Jamef">${cab}<div class="corpo">${corpo}</div>${pe}</div>`);
+    };
+    const aberto = () => !!this.el.camada.querySelector('.modal.jamef');
+    const meu = ++this.seqJamef;
+    abrir('<p class="jm-estado">Consultando a Jamef…</p>');
+    try {
+      const r = await this.api.jamef(pedido, nf, serie);
+      if (meu !== this.seqJamef || !aberto()) return;
+      abrir(this.jamefHtml(r));
+    } catch (e) {
+      if (meu !== this.seqJamef || !aberto()) return;
+      abrir(`<p class="aviso jm-erro">${esc(this.api.mensagemErro(e))}</p>`);
+    }
+    (this.el.camada.querySelector('.modal.jamef footer .btn') as HTMLElement | null)?.focus();
+  }
+
+  private jamefHtml(r: JamefResposta): string {
+    const rodape = `<p class="nota">Consultado na Jamef em ${esc(fmtHora((r.consultadoEm || '').replace(' ', 'T')) || r.consultadoEm)}${r.idCorrelacao ? ` · protocolo ${esc(r.idCorrelacao)}` : ''}</p>`;
+    if (!r.encontrado || !(r.rastreamento || []).length) {
+      return `<p class="aviso">A Jamef ainda não tem esta nota fiscal${r.mensagem ? `: ${esc(r.mensagem)}` : '.'} A coleta pode não ter sido registrada.</p>${rodape}`;
+    }
+    const aviso = r.mensagem && !/sucesso/i.test(r.mensagem) ? `<p class="muted">${esc(r.mensagem)}</p>` : '';
+    return aviso + r.rastreamento.map((x) => this.jamefItem(x)).join('') + rodape;
+  }
+
+  private jamefItem(x: RastreamentoJamef): string {
+    const cte = x.conhecimento?.numero ? `CT-e <b class="mono">${esc(nfCurta(x.conhecimento.numero))}</b>${x.conhecimento.serie ? ` série ${esc(x.conhecimento.serie)}` : ''}` : '';
+    const prev = x.frete?.previsaoEntrega ? `Previsão de entrega: <b>${esc(fmt(x.frete.previsaoEntrega) || x.frete.previsaoEntrega)}</b>` : '';
+    const url = urlSegura(x.frete?.urlComprovanteEntrega);
+    const comp = url ? `<a class="btn" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Comprovante de entrega</a>` : '';
+    const dest = x.destinatario?.nome ? `Destinatário: ${esc(x.destinatario.nome)}${localTxt(x.destinatario) ? ` · ${esc(localTxt(x.destinatario))}` : ''}` : '';
+    const eventos = [...(x.eventosRastreio || [])].sort((a, b) => String(b.data || '').localeCompare(String(a.data || '')));
+    const lista = eventos.length ? `<ol class="jm-trilha">${eventos.map((ev, k) => this.jamefEvento(ev, k === 0)).join('')}</ol>` : '<p class="muted">A Jamef ainda não registrou eventos.</p>';
+    return `<section class="jm-item">
+      <p>${[x.tipo ? `<span class="pill mat">${esc(x.tipo)}</span>` : '', cte, prev, dest].filter(Boolean).join('<br>')}</p>
+      ${comp ? `<p>${comp}</p>` : ''}
+      ${lista}
+    </section>`;
+  }
+
+  private jamefEvento(ev: EventoJamef, atual: boolean): string {
+    const de = localTxt(ev.localOrigem);
+    const para = localTxt(ev.localDestino);
+    const local = de && para && de !== para ? `${esc(de)} → ${esc(para)}` : esc(de || para);
+    // ultimo evento = "agora", menos quando ja e a entrega (codigo 01: ENTREGA REALIZADA / DOCUMENTO ASSINADO)
+    const fim = /ENTREGA REALIZADA|DOCUMENTO ASSINADO/i.test(ev.status || '');
+    return `<li class="${atual && !fim ? 'atual' : fim ? 'fim' : ''}"><b>${esc(ev.status || 'Evento')}</b>${ev.data ? ` <span class="muted">${esc(fmtHora(ev.data))}</span>` : ''}${local ? `<br><span class="jm-local">${local}</span>` : ''}</li>`;
   }
 
   private acaoNota(acao: AcaoNf, nota: string, serie: string, pedido: string): void {
@@ -2183,7 +2267,7 @@ export class Painel {
           <span class="pilha-h"><span class="pill etapa" style="--cor:${ET[r.et].cor}">${esc(ET[r.et].curto)}</span>${this.pillPrazo(r)}${reent ? '<span class="pill reent">Reentrega</span>' : ''}${r.parcial ? '<span class="pill semprev">NF parcial</span>' : ''}${r.et === 'ret' && !p.pedidoReenvio ? '<span class="pill atrasado">Aguardando reenvio</span>' : ''}${r.et === 'fin' ? this.pillsFinal(p).join('') : ''}${origem.length ? `<span class="pill mat">Reenvio do pedido ${esc(origem.join(', '))}</span>` : ''}</span>
         </div><button class="fechar" data-acao="fechar" aria-label="Fechar">×</button></header>
         <div class="rolar">
-          ${this.barraNotas(p)}
+          ${this.barraNotas(r)}
           <form class="form-log" id="lg-form" autocomplete="off">
             <fieldset class="grupo-f"><legend>Dados do pedido</legend>
               ${faturado ? '<p class="nota inteiro">Pedido com nota fiscal: transportadora, tipo do frete, volume, espécie e pesos já saíram na NF e não são alterados aqui.</p>' : '<p class="nota inteiro">Espécie, peso líquido e peso bruto têm que estar preenchidos antes da emissão da NF-e.</p>'}
@@ -2848,8 +2932,7 @@ export class Painel {
     if (!h.linhas) return '<p class="muted">Carregando…</p>';
     if (!h.linhas.length) return '<p class="muted">Nenhuma alteração registrada ainda. O histórico começa a partir da criação da tabela (alterações feitas pela tela e pela importação).</p>';
     const campoSC5 = Object.fromEntries(Object.entries(CAMPO).map(([k, c]) => [c, k])) as Record<string, keyof PedidoEdicao>;
-    // 4 = JAMEFENT (job que grava a entrega pelo rastreio da Jamef, 03/12/2026)
-    const ORIGEM: Record<string, string> = { '2': 'Importação', '3': 'Carga inicial', '4': 'Jamef automático' };
+    const ORIGEM: Record<string, string> = { '2': 'Importação', '3': 'Carga inicial' };
     const val = (s: string) => (s ? esc(s) : '<span class="muted">(vazio)</span>');
     return `<ul class="hist">${h.linhas
       .map((l) => {
@@ -3596,6 +3679,12 @@ export class Painel {
       if (aba) {
         ev.preventDefault();
         this.irPara(aba.dataset['tela'] as string);
+        return;
+      }
+      const jm = t.closest('[data-jamef]') as HTMLElement | null;
+      if (jm) {
+        ev.stopPropagation();
+        void this.abrirJamef(jm.dataset['pedido'] || '', jm.dataset['jamef'] || '', jm.dataset['serie'] || '');
         return;
       }
       const nf = t.closest('[data-nf]') as HTMLElement | null;

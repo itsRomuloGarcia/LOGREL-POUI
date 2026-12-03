@@ -201,6 +201,14 @@
 //        empresa como devedor; "destinatario" (FOB) = CPF/CNPJ do cliente.
 //        Chama o U_JAMEFCOT. 4xx da Jamef volta como 422 com a mensagem dela.
 //
+// BOTAO DA JAMEF NO LOGREL (2026-12-03d, pedido do usuario em 03/12/2026):
+//   o GET /logistica/pedidos (tela da logistica) tambem traz "jamef" (codigos
+//   da SA4 que sao a Jamef) e "jamefAtivo" (JAMEFAPI compilado), como a rota
+//   /rastreio, para a gaveta mostrar o "Rastrear na Jamef" ao lado do DANFE.
+//   A consulta usa a mesma rota /logistica/rastreio/jamef.
+//   Na mesma versao o GET /logistica/rastreio passou a trazer "obsEntrega"
+//   (C5_ZOBS) em cada pedido: o comentario da logistica aparece no rastreio.
+//
 // Acesso: SEM a trava U_VSAPIACE/MV_VSAPUSR desde 2026-11-18a, por pedido do
 // usuario (18/11/2026). Quem abre a tela pelo menu (U_LOGRELAPP) usa a API.
 // Nao depende mais do VSACESSO.tlpp.
@@ -209,7 +217,7 @@
 
 Namespace Videosoft.Logistica.Pedidos
 
-#define LG_VERSAO     "2026-12-03c"
+#define LG_VERSAO     "2026-12-03d"
 // Combos da finalizacao sem entrega (gravados na ZLH, nao no SX3)
 #define FIN_MOTIVOS   "E=Extravio;P=Enviado em outro pedido;O=Outro motivo"
 #define FIN_REEMB     "P=Pendente;S=Reembolsado;N=Sem reembolso"
@@ -314,6 +322,9 @@ Static Function LerPedidos()
       jResp["opcoes"]          := jOpc
       jResp["tamanhos"]        := Tamanhos()
       jResp["transportadoras"] := Transportadoras()
+      // 2026-12-03d: botao "Rastrear na Jamef" da gaveta
+      jResp["jamef"]           := TranspJamef()
+      jResp["jamefAtivo"]      := FindFunction("U_JAMEFRAS")
       jResp["total"]           := Len(aPed)
       jResp["pedidos"]         := aPed
       jRet := oRest:setStatusResponse(200, jResp:ToJson())
@@ -1724,6 +1735,10 @@ Return aRet
 // Pedido no formato do rastreio: lista FECHADA de campos (nada de custos,
 // frete, valores, reembolso, observacoes internas, telefone). Itens de remessa
 // por conta e ordem (x923) saem; pedido sem outro item = Nil.
+// 2026-12-03d (pedido do usuario): "obsEntrega" (C5_ZOBS, observacoes da
+// entrega da gaveta da logistica) entra, para quem rastreia ver o comentario
+// da logistica. As outras observacoes (retorno, finalizacao, indicador,
+// iFood) continuam fora.
 Static Function PedidoRastreio(jPed)
    Local jR     := JsonObject():New()
    Local jIt    := Nil
@@ -1742,7 +1757,8 @@ Static Function PedidoRastreio(jPed)
       "cidade", "uf", "enderecoEntrega", "complementoEntrega", "bairroEntrega", "cepEntrega", "vendedor", ;
       "previsaoSaida", "transportadora", "transportadoraNome", "dataEnvio", "dataPrevisao", "dataEntrega", ;
       "tipoMaterial", "reentrega", "dataNovaEntrega", "indicador", "dataRetorno", "motivoRetorno", ;
-      "pedidoReenvio", "finalizado", "motivoFinal", "dataFinal", "pedidoFinal", "notas", "dataFaturamento", "nfPrincipal"}
+      "pedidoReenvio", "finalizado", "motivoFinal", "dataFinal", "pedidoFinal", "notas", "dataFaturamento", "nfPrincipal", ;
+      "obsEntrega"}
    Local aCpoI  := {"item", "produto", "descricao", "quantidade", "entregue", "nota", "serie", "dataFat", "numerosSerie", "residuo"}
    Local aCpoE  := {"nf", "serie", "dataFat", "transportadoraNf", "gravado", "dataEnvio", "dataPrevisao", "dataEntrega", ;
       "tipoMaterial", "indicador", "transportadora"}

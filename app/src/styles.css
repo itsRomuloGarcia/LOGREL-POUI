@@ -525,6 +525,24 @@ html, body { margin: 0; background: var(--bg); }
 .rx .nf-item .nf-bts { display: flex; gap: 6px; flex-wrap: wrap; }
 .rx .nf-item .nota { flex-basis: 100%; }
 
+/* Gaveta: rastreio na Jamef (modal), 03/12/2026 */
+.rx .modal.jamef { width: min(560px, calc(100% - 32px)); }
+.rx .modal.jamef .corpo { display: flex; flex-direction: column; gap: 12px; }
+.rx .modal.jamef .jm-estado { color: var(--muted); }
+.rx .modal.jamef .jm-erro { background: #fce8e6; color: var(--crit); }
+.rx .modal.jamef a.btn { display: inline-flex; align-items: center; text-decoration: none; }
+.rx .jm-item { display: flex; flex-direction: column; gap: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.rx .jm-item:first-child { border-top: 0; padding-top: 0; }
+.rx .jm-item p { margin: 0; font-size: 13px; line-height: 1.5; }
+.rx .jm-trilha { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+.rx .jm-trilha li { position: relative; padding: 0 0 12px 24px; }
+.rx .jm-trilha li::before { content: ""; position: absolute; left: 4px; top: 4px; width: 10px; height: 10px; border-radius: 50%; background: var(--ok); }
+.rx .jm-trilha li.atual::before { background: var(--surface); border: 3px solid var(--accent); width: 6px; height: 6px; }
+.rx .jm-trilha li.fim b { color: var(--ok); }
+.rx .jm-trilha li::after { content: ""; position: absolute; left: 8px; top: 16px; bottom: 0; width: 2px; background: var(--line); }
+.rx .jm-trilha li:last-child::after { display: none; }
+.rx .jm-local { color: var(--muted); font-size: 12.5px; }
+
 /* Logistica: numeros de serie na linha do produto (16/11/2026) */
 .rx .series-rot { display: block; margin-top: 6px; font-size: 11px; font-weight: 700; letter-spacing: .3px; text-transform: uppercase; color: var(--fg-2, var(--fg)); opacity: .75; }
 .rx .series-linha { display: flex; flex-wrap: wrap; gap: 4px; margin: 3px 0 0; padding: 0; list-style: none; }

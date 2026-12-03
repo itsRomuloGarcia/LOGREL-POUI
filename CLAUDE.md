@@ -4,15 +4,14 @@ Tela PO UI dentro do Protheus para a logística acompanhar e editar os pedidos d
 
 | Parte | Arquivo | Vai para o RPO |
 |---|---|---|
-| API | `API/RESTLOGREL.tlpp` (`getVsLogPedidos`, `putVsLogPedido`, `postVsLogBusca`, `postVsLogCusto`, `getVsLogHistorico`, `getVsLogRevDiag`, `postVsLogEnvio`, `getVsLogRastreio`, `getVsLogRastJamef`, `getVsLogCotPedido`, `postVsLogCotJamef`), versão `LG_VERSAO` = `2026-12-03c` | sim |
+| API | `API/RESTLOGREL.tlpp` (`getVsLogPedidos`, `putVsLogPedido`, `postVsLogBusca`, `postVsLogCusto`, `getVsLogHistorico`, `getVsLogRevDiag`, `postVsLogEnvio`, `getVsLogRastreio`, `getVsLogRastJamef`, `getVsLogCotPedido`, `postVsLogCotJamef`), versão `LG_VERSAO` = `2026-12-03d` | sim |
 | Tabelas | `COMPAT/LOGRELUPD.prw` (`U_LOGRELUPD`): campos `C5_Z*` (Exportar/Importar) e, desde 19/11/2026, as tabelas ZLC/ZLH (opção Tabelas + carga inicial) | sim |
-| Job Jamef | `JOB/JAMEFENT.prw` (`U_JAMEFENT` Schedule/menu, `U_JAMEFENC` sem tela): grava a data de entrega dos envios da Jamef pelo rastreio (03/12/2026) | sim |
 | Menu | `LOGRELAPP/LOGRELAPP.PRW` (`U_LOGRELAPP` → `FwCallApp("logrel")`) | sim |
 | Tela | `app/` (Angular 21, PO UI 21.36, `@totvs/protheus-lib-core` 21.1.4) → `app/dist/<ambiente>/logrel.app` | sim (recurso) |
 | Acesso | só o menu (`U_LOGRELAPP`). O `U_VSAPIACE` saiu da API em 18/11/2026 (`2026-11-18a`) | não |
 | Planilha | `planilha/Codigo.gs` (Apps Script colado na planilha Google; a versão viva é a do Apps Script) | não |
 
-Cada pasta de patch (`API/`, `JOB/`, `LOGRELAPP/`, `app/dist/homologacao/`, `app/dist/producao/`) tem só o arquivo que vai para o RPO. Não criar outros arquivos nelas.
+Cada pasta de patch (`API/`, `LOGRELAPP/`, `app/dist/homologacao/`, `app/dist/producao/`) tem só o arquivo que vai para o RPO. Não criar outros arquivos nelas.
 
 ## Estações e Git (ler antes de mexer)
 
@@ -60,33 +59,19 @@ A tela substitui o passo 4: a data de saída (`C5_FECENT`) põe o pedido na aba 
 
 **Comunicado das atualizações** (25/11/2026, pedido do usuário: "um arquivo separado falando das atualizações, a apresentação eu enviei em 19/11" e "não deixe nada de fora"): `Comunicados/2026-11-atualizacoes-logistica/` (`email-gmail.html`, `email.html`, `email.txt`, PDF). Traz tudo o que entrou depois de 19/11 até a `2026-11-25b`, com prints novos (dados fictícios, API falsa `mock5.cjs`, roteiro `passos-25-11.mjs`, gerador `gerar_atualizacao.py`). A logística reversa ficou de fora, porque ainda não está na tela. Próxima atualização: um comunicado novo só com o que mudou depois deste.
 
-## Job JAMEFENT: entrega automática da Jamef (03/12/2026)
+## Job JAMEFENT: retirado (03/12/2026)
 
-O usuário pediu o job depois de confirmar que o rastreio e a cotação da Jamef funcionaram ("pode seguir com o job do logrel"). O fonte é `JOB/JAMEFENT.prw` e depende do `JAMEFAPI.tlpp` (`U_JAMEFRAS`), do projeto da Jamef.
+No mesmo dia foi feito um job (`JOB/JAMEFENT.prw`) que gravava a data de entrega dos envios da Jamef a partir do evento de entrega do rastreio. **O usuário pediu para retirar antes de compilar:** a logística prefere preencher a data manualmente, para ter mais controle. O fonte saiu do repositório (está no histórico do Git, commit `264b63c`). No lugar, a tela ganhou o botão **Rastrear na Jamef** (ver a seção abaixo).
 
-- **O que grava:** a data de entrega dos envios da Jamef que já saíram e ainda não têm data de entrega.
-  - Envio principal (1ª NF do pedido): `C5_ZDTENTR`.
-  - Envio parcial (ZLE): `ZLE_DTENTR`, com `ZLE_USUARI` = "JOB JAMEF".
-  - Cada data gravada vira uma linha na ZLH com `ZLH_ORIGEM` = **`4`** (a tela mostra o selo "Jamef automático") e usuário "JOB JAMEF". O `ZLH_VALNOV` leva a data e o evento da Jamef.
-- **Quem entra:**
-  - data de envio nos últimos 90 dias (`JE_DIAS`);
-  - transportadora Jamef (mesma regra da SA4 do rastreio) no pedido ou na NF; no envio parcial, a da ZLE.
-- **Quem fica de fora (só o envio principal):** pedido com retorno, com reentrega = SIM (a data final é a nova entrega, decisão da logística) ou finalizado sem entrega (última linha FINALIZ da ZLH = "Sim").
-- **Como reconhece a entrega:** evento com `codigoOcorrencia` "01" (Proceda; na produção vieram ENTREGA REALIZADA NORMALMENTE e DOCUMENTO ASSINADO, os dois com 01) ou com "ENTREGA REALIZADA" no texto. Vale a data do 1º desses eventos.
-- **Não grava, e lista em "Para conferir":**
-  - entrega antes da data de envio gravada;
-  - entrega no futuro;
-  - registro em uso;
-  - data já preenchida por alguém (a conferência é feita de novo com o registro travado).
-- **Limite da Jamef:** 1 consulta a cada 2 s, no mesmo IP do LOGRASTRO.
-  - Espera 2,1 s entre as consultas.
-  - Faz no máximo 100 consultas por execução, das mais antigas para as mais novas.
-  - Para no primeiro 429 ou depois de 3 falhas seguidas.
-  - `LockByName` impede duas execuções na mesma filial.
-- **Como rodar:**
-  - Schedule (SIGACFG): rotina `JAMEFENT` por empresa/filial, sem perguntas (`SchedDef`). Sugestão: 3 vezes ao dia.
-  - **Na homologação o Schedule não funciona** (visto no HISTEVT em 17/11). Lá o teste é pelo menu (`U_JAMEFENT`), que mostra o resumo.
-- **Não compilado nem testado.**
+## Botão "Rastrear na Jamef" na gaveta (03/12/2026, `2026-12-03d`)
+
+Pedido do usuário: "colocar na tela do logrel o botão de rastreio igual está na LOGRASTRO".
+- **API:** o GET `/logistica/pedidos` passou a trazer `jamef` (códigos da SA4 que são a Jamef, `TranspJamef()`) e `jamefAtivo` (`FindFunction("U_JAMEFRAS")`). A consulta usa a rota que já existia, `/logistica/rastreio/jamef`.
+- **Tela:** na barra de NFs do topo da gaveta (`barraNotas(r)`), o botão fica ao lado do **Imprimir DANFE** de cada NF cuja transportadora é a Jamef. Para saber a transportadora da NF, `nfJamef()` olha o envio da NF (`r.envs`), depois o `transportadoraNf` (`F2_TRANSP`) e por último a do pedido. Assim, no envio parcial, só a NF que saiu pela Jamef tem o botão. Funciona também fora do Protheus, porque não usa o `jsToAdvpl`.
+- **Janela** (`.modal.jamef`, por cima da gaveta; Esc fecha só a janela): CT-e, previsão, destinatário, comprovante (só http/https), eventos do mais novo para o mais antigo (o mais novo como atual; a entrega aparece como concluída), aviso da Jamef e protocolo. Uma consulta por clique.
+- **Testado** com API falsa e Chrome headless: 17 verificações ok. Scripts no scratchpad, fora do Git.
+- **Na mesma versão:** a rota `/rastreio` (LOGRASTRO) passou a trazer o `obsEntrega` (`C5_ZOBS`) na lista fechada do `PedidoRastreio`. Pedido do usuário: o comentário da logística aparece para quem rastreia. As outras observações continuam fora.
+
 ## Rotas
 - `GET /api/v1/vs-financial-data/logistica/pedidos?de=AAAAMMDD&ate=AAAAMMDD` (padrão 365 dias, máximo 1100). A tela pede 01/01 do ano anterior até hoje.
 - `PUT /api/v1/vs-financial-data/logistica/pedidos/:recno` (R_E_C_N_O_ da SC5). Só os campos enviados; responde o pedido no formato do GET, sempre (busca pelo número, sem filtro).
@@ -94,7 +79,7 @@ O usuário pediu o job depois de confirmar que o rastreio e a cotação da Jamef
 - `GET /api/v1/vs-financial-data/logistica/historico?pedido=NNNNNN` (`2026-11-19a`): linhas da ZLH, mais novas primeiro.
 - `POST /api/v1/vs-financial-data/logistica/pedidos/busca` `{"pedidos": [...]}` (até 500): pedidos pelo número, **sem filtro** de período, TES, tipo ou resíduo; responde `{versao, pedidos, naoEncontrados}`. A importação usa para os pedidos da planilha que não vieram no GET (lotes de 400). Criada em 13/11/2026 (`2026-11-13c`), depois que o usuário recebeu "Pedido fora da consulta" e pediu que a importação "aceite todos".
 - `GET /api/v1/vs-financial-data/logistica/rastreio?q=<texto>` (`2026-12-02b`): rota da tela de **rastreamento** (consulta para outros usuários, menu `U_LOGRASTRO`), que é **outro repositório**: `itsRomuloGarcia/LOGRASTRO` (`C:\totvs\LOGRASTRO`). Acha por pedido, NF, CPF/CNPJ ou nome (CPF/CNPJ e nome só nos últimos 60 dias), monta pelo `ConsultaPedidos` e responde só os campos do rastreio (`PedidoRastreio`, lista fechada: sem custos, valores, reembolso, histórico, observações internas e telefone). Regras e decisões no CLAUDE.md do LOGRASTRO. **Ao mexer no `ConsultaPedidos`, lembrar que o rastreio usa o mesmo caminho.**
-- `GET /api/v1/vs-financial-data/logistica/rastreio/jamef?pedido=&nf=&serie=` (`2026-12-03a`): eventos da **Jamef** para uma NF do pedido, usados pelo botão do LOGRASTRO.
+- `GET /api/v1/vs-financial-data/logistica/rastreio/jamef?pedido=&nf=&serie=` (`2026-12-03a`): eventos da **Jamef** para uma NF do pedido. Usada pelo botão da gaveta do LOGREL e pela linha do tempo automática do LOGRASTRO.
 - `GET /api/v1/vs-financial-data/logistica/cotacao/pedido?pedido=` (`2026-12-03c`): dados do pedido para a aba **Cotação de frete** do LOGRASTRO (CEP de entrega, CPF/CNPJ, peso, volumes, valor dos itens sem resíduo e sem x923, tipo de frete).
 - `POST /api/v1/vs-financial-data/logistica/cotacao/jamef` (`2026-12-03c`): cotação na **Jamef** (`U_JAMEFCOT`). A origem (CEP/CNPJ da SM0 e a filial da Jamef pelo `U_JAMEFFIL`) vem do servidor. Mostra valores, porque é a cotação. Um 4xx da Jamef volta como 422 com a mensagem dela.
   - A rota confere a NF no pedido (SD2) e se a transportadora da NF (`F2_TRANSP`) ou do pedido (`C5_TRANSP`) é a Jamef. Na SA4, a Jamef é reconhecida pela raiz do CNPJ `20147617` ou por "JAMEF" no nome.
@@ -426,7 +411,7 @@ O usuário pediu o job depois de confirmar que o rastreio e a cotação da Jamef
   - **Não compilado nem testado no Protheus.** A tela foi testada com uma API falsa (ver o LOGRASTRO).
 
 ## Pendências
-- **03/12/2026 (job Jamef):** compilar `JOB/JAMEFENT.prw` (precisa do `JAMEFAPI.tlpp`) e o `logrel.app` novo (selo "Jamef automático" no histórico). Rodar `U_JAMEFENT` pelo menu na homologação e conferir o resumo e uma data gravada na tela. Depois, agendar no Schedule da produção.
+- **03/12/2026 (botão Jamef na gaveta):** compilar o `RESTLOGREL.tlpp` `2026-12-03d`, que já inclui a `03c`, e subir o `logrel.app` e o `lograstro.app` novos. Sem a `03d`, a tela da logística só não mostra o botão.
 - **03/12/2026 (cotação Jamef):** compilar o `RESTLOGREL.tlpp` `2026-12-03c`, que já inclui a `03b`, com o `JAMEFAPI.tlpp` novo (`U_JAMEFCOT`/`U_JAMEFFIL`) e o `lograstro.app` com a aba de cotação. A tela da logística não muda.
 - **03/12/2026 (Jamef):** compilar o `RESTLOGREL.tlpp` `2026-12-03b` (a `03b` trata o 422 "Nenhum registro foi localizado" da Jamef como NF sem dados, e não como erro), que já inclui a `02b`, junto com o `JAMEFAPI.tlpp` e o `JAMEFUPD.prw` (`C:\totvs\API-JAMEF`) e o `lograstro.app` de 03/12. A tela da logística não muda. Sem o `JAMEFAPI` compilado, a rota responde 501 e o LOGRASTRO não mostra o botão.
 - **02/12/2026 (2ª):** compilar o `RESTLOGREL.tlpp` `2026-12-02b` (inclui a `02a`; na homologação no ambiente `romulo`) junto com o `LOGRASTRO.PRW` e o `lograstro.app` do repositório LOGRASTRO. A `02b` não muda nada na tela da logística.

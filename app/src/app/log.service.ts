@@ -226,8 +226,50 @@ export interface LogResposta {
   temNfCusto?: boolean;
   tamanhos: Record<string, number>;
   transportadoras: Opcao[];
+  /** Codigos da SA4 que sao a Jamef e se o JAMEFAPI esta compilado (API >= 2026-12-03d) */
+  jamef?: string[];
+  jamefAtivo?: boolean;
   total: number;
   pedidos: Pedido[];
+}
+
+/** Local de um evento da Jamef */
+export interface LocalJamef {
+  cidade?: string;
+  uf?: string;
+}
+
+/** Evento de rastreio da Jamef. data = AAAA-MM-DDTHH:MM:SS */
+export interface EventoJamef {
+  data?: string;
+  status?: string;
+  codigoOcorrencia?: string;
+  localOrigem?: LocalJamef;
+  localDestino?: LocalJamef;
+}
+
+/** Item de dado[].rastreamento[] da Jamef (sem o valor do frete: a API tira) */
+export interface RastreamentoJamef {
+  tipo?: string;
+  remetente?: { nome?: string; cidade?: string; uf?: string };
+  destinatario?: { nome?: string; cidade?: string; uf?: string };
+  conhecimento?: { numero?: string; serie?: string; chave?: string };
+  notaFiscal?: { numero?: string; serie?: string; chave?: string; pedido?: string };
+  frete?: { previsaoEntrega?: string; urlComprovanteEntrega?: string };
+  eventosRastreio?: EventoJamef[];
+}
+
+/** Resposta da rota GET /logistica/rastreio/jamef (a mesma do LOGRASTRO, RESTLOGREL >= 2026-12-03a) */
+export interface JamefResposta {
+  versao: string;
+  consultadoEm: string;
+  pedido: string;
+  nf: string;
+  serie: string;
+  encontrado: boolean;
+  mensagem: string;
+  idCorrelacao: string;
+  rastreamento: RastreamentoJamef[];
 }
 
 /** Corpo do PUT: so os campos alterados. Datas AAAA-MM-DD, '' limpa */
@@ -319,6 +361,12 @@ export class LogService {
   historico(pedido: string): Observable<{ temHistorico: boolean; historico: HistLinha[] }> {
     const params = new HttpParams().set('pedido', pedido);
     return this.baseRest$.pipe(switchMap((b) => this.http.get<{ temHistorico: boolean; historico: HistLinha[] }>(`${b}${LOGISTICA}/historico`, { params })));
+  }
+
+  /** Eventos da Jamef para uma NF do pedido (a Jamef aceita 1 consulta a cada 2 s) */
+  jamef(pedido: string, nf: string, serie: string): Observable<JamefResposta> {
+    const params = new HttpParams().set('pedido', pedido).set('nf', nf).set('serie', serie);
+    return this.baseRest$.pipe(switchMap((b) => this.http.get<JamefResposta>(`${b}${LOGISTICA}/rastreio/jamef`, { params })));
   }
 }
 
