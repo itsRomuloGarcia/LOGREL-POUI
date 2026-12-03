@@ -189,6 +189,18 @@
 //   valores). A rota /rastreio ganhou "jamef" (codigos da SA4 que sao a
 //   Jamef) e "jamefAtivo" (JAMEFAPI compilado), para a tela mostrar o botao.
 //
+// COTACAO DE FRETE NA JAMEF (2026-12-03c, pedido do usuario em 03/12/2026):
+//   aba "Cotacao de frete" do LOGRASTRO. Esta parte MOSTRA valores (o frete
+//   cotado e o valor da carga): e o objetivo da aba.
+//   GET  /logistica/cotacao/pedido?pedido=  preenche o formulario pelo pedido
+//        (CEP de entrega, CNPJ, peso bruto, volumes, valor dos itens sem
+//        residuo e sem x923, tipo de frete).
+//   POST /logistica/cotacao/jamef  recebe destino e carga; a origem vem da
+//        empresa logada (SM0: M0_CEPENT e CNPJ) e a filial da Jamef pelo
+//        U_JAMEFFIL (cache na ZJA). Pagador "remetente" (CIF) = CNPJ da
+//        empresa como devedor; "destinatario" (FOB) = CPF/CNPJ do cliente.
+//        Chama o U_JAMEFCOT. 4xx da Jamef volta como 422 com a mensagem dela.
+//
 // Acesso: SEM a trava U_VSAPIACE/MV_VSAPUSR desde 2026-11-18a, por pedido do
 // usuario (18/11/2026). Quem abre a tela pelo menu (U_LOGRELAPP) usa a API.
 // Nao depende mais do VSACESSO.tlpp.
@@ -197,7 +209,7 @@
 
 Namespace Videosoft.Logistica.Pedidos
 
-#define LG_VERSAO     "2026-12-03b"
+#define LG_VERSAO     "2026-12-03c"
 // Combos da finalizacao sem entrega (gravados na ZLH, nao no SX3)
 #define FIN_MOTIVOS   "E=Extravio;P=Enviado em outro pedido;O=Outro motivo"
 #define FIN_REEMB     "P=Pendente;S=Reembolsado;N=Sem reembolso"
@@ -1251,6 +1263,295 @@ Static Function Ascii(cTxt)
       cR := FwNoAccent(cR)
    EndIf
 Return cR
+
+// ----------------------------------------------------------------------------
+// Cotacao de frete na Jamef (2026-12-03c): aba "Cotacao de frete" do LOGRASTRO
+// ----------------------------------------------------------------------------
+
+/*/{Protheus.doc} getVsLogCotPedido
+Dados de um pedido para preencher a cotacao de frete (CEP e CNPJ de destino,
+peso, volumes, valor dos itens e tipo de frete).
+@type function
+@author Romulo Garcia
+@since 03/12/2026
+@queryparam pedido, Character, numero do pedido (C5_NUM)
+/*/
+@Get("/api/v1/vs-financial-data/logistica/cotacao/pedido")
+User Function getVsLogCotPedido() as Logical
+Return CotPedido()
+
+Static Function CotPedido()
+   Local jQuery      := Nil
+   Local jResp       := JsonObject():New()
+   Local jP          := Nil
+   Local jIt         := Nil
+   Local jRet        := Nil
+   Local bErrOld     := ErrorBlock({|oE| Break(oE) })
+   Local oErrCap     := Nil
+   Local cEtapa      := "00-inicio"
+   Local lRespondido := .F.
+   Local cPed        := ""
+   Local cAlAberto   := ""
+   Local aPed        := {}
+   Local aIgnora     := {}
+   Local nValor      := 0
+   Local nI          := 0
+
+   oRest:setKeyHeaderResponse("Content-Type", "application/json; charset=UTF-8")
+   oRest:setKeyHeaderResponse("Access-Control-Allow-Origin", "*")
+
+   Begin Sequence
+      jQuery := oRest:getQueryRequest()
+      If ValType(jQuery) != "J" .and. ValType(jQuery) != "O"
+         jQuery := JsonObject():New()
+      EndIf
+
+      cEtapa := "01-parametros"
+      cPed := Digitos(SStr(jQuery["pedido"]))
+      If Empty(cPed) .or. Len(cPed) > TamSX3("C5_NUM")[1]
+         jRet := BuildErro(400, "PARAMETROS", "Informe o numero do pedido.")
+         lRespondido := .T.
+         Break
+      EndIf
+      cPed := PadL(cPed, TamSX3("C5_NUM")[1], "0")
+
+      cEtapa := "02-pedido"
+      aPed := ConsultaPedidos(CToD(""), CToD(""), {cPed}, @aIgnora, @cEtapa, @cAlAberto)
+      If Len(aPed) == 0
+         jRet := BuildErro(404, "PEDIDO_NAO_ENCONTRADO", "Pedido " + cPed + " nao encontrado.")
+         lRespondido := .T.
+         Break
+      EndIf
+      jP := aPed[1]
+
+      cEtapa := "03-resposta"
+      // valor dos itens que vao no transporte: sem residuo e sem remessa por
+      // conta e ordem (x923), como no rastreio
+      If ValType(jP["itens"]) == "A"
+         For nI := 1 to Len(jP["itens"])
+            jIt := jP["itens"][nI]
+            If !jIt["residuo"] .and. !(Right(SStr(jIt["cfop"]), 3) == "923")
+               nValor += NNum(jIt["valor"])
+            EndIf
+         Next nI
+      EndIf
+      jResp["versao"]         := LG_VERSAO
+      jResp["pedido"]         := jP["pedido"]
+      jResp["nome"]           := jP["nome"]
+      jResp["fantasia"]       := jP["fantasia"]
+      jResp["cgc"]            := Digitos(SStr(jP["cgc"]))
+      jResp["cidade"]         := jP["cidade"]
+      jResp["uf"]             := jP["uf"]
+      jResp["cepDestino"]     := Digitos(SStr(jP["cepEntrega"]))
+      jResp["pesoBruto"]      := NNum(jP["pesoBruto"])
+      jResp["pesoLiquido"]    := NNum(jP["pesoLiquido"])
+      jResp["volumes"]        := NNum(jP["volume"])
+      jResp["valorItens"]     := Round(nValor, 2)
+      jResp["tipoFrete"]      := jP["tipoFrete"]
+      jResp["transportadora"] := jP["transportadoraNome"]
+      jRet := oRest:setStatusResponse(200, jResp:ToJson())
+      lRespondido := .T.
+
+   Recover Using oErrCap
+      If !Empty(cAlAberto) .and. Select(cAlAberto) > 0
+         (cAlAberto)->(DbCloseArea())
+      EndIf
+      oRest:setKeyHeaderResponse("X-Erro-Etapa", cEtapa)
+      If !lRespondido
+         jRet := BuildErro(500, "ERRO_INTERNO", "etapa=[" + cEtapa + "] " + TxtErro(oErrCap))
+         lRespondido := .T.
+      EndIf
+   End Sequence
+
+   ErrorBlock(bErrOld)
+   If !lRespondido
+      jRet := BuildErro(500, "ERRO_INTERNO", "Erro inesperado.")
+   EndIf
+Return jRet
+
+/*/{Protheus.doc} postVsLogCotJamef
+Cotacao de frete na Jamef. A origem (CEP e CNPJ da empresa logada e a filial
+da Jamef que atende esse CEP) e preenchida aqui; a tela manda o destino e a carga.
+@type function
+@author Romulo Garcia
+@since 03/12/2026
+@body {"cepDestino": "01310100", "documentoDestino": "12345678000195",
+   "pesoMercadoria": 50.5, "valorNotaFiscal": 1500, "metragemCubica": 0.42,
+   "quantidadeVolume": 2, "tipoTransporte": "1", "pagador": "remetente",
+   "dataColeta": "2026-12-04"}
+/*/
+@Post("/api/v1/vs-financial-data/logistica/cotacao/jamef")
+User Function postVsLogCotJamef() as Logical
+Return CotJamef()
+
+Static Function CotJamef()
+   Local jBody       := JsonObject():New()
+   Local jResp       := JsonObject():New()
+   Local jEnv        := JsonObject():New()
+   Local jCot        := JsonObject():New()
+   Local jJ          := Nil
+   Local jD          := Nil
+   Local jRet        := Nil
+   Local xErrJson    := Nil
+   Local bErrOld     := ErrorBlock({|oE| Break(oE) })
+   Local oErrCap     := Nil
+   Local cEtapa      := "00-inicio"
+   Local lRespondido := .F.
+   Local cCepDes     := ""
+   Local cDocDes     := ""
+   Local cCepOri     := ""
+   Local cDocEmp     := ""
+   Local cTipo       := ""
+   Local cPagador    := ""
+   Local cData       := ""
+   Local cFil        := ""
+   Local cErroJ      := ""
+   Local cAvisoFil   := ""
+   Local nPeso       := 0
+   Local nValor      := 0
+   Local nM3         := 0
+   Local nVol        := 0
+   Local nStatus     := 0
+   Local dColeta     := CToD("")
+
+   oRest:setKeyHeaderResponse("Content-Type", "application/json; charset=UTF-8")
+   oRest:setKeyHeaderResponse("Access-Control-Allow-Origin", "*")
+
+   Begin Sequence
+      cEtapa := "01-parametros"
+      xErrJson := jBody:FromJson(SStr(oRest:getBodyRequest()))
+      If ValType(xErrJson) == "C"
+         jRet := BuildErro(400, "JSON_INVALIDO", "Corpo da requisicao nao e um JSON valido.")
+         lRespondido := .T.
+         Break
+      EndIf
+      cCepDes  := Digitos(SStr(jBody["cepDestino"]))
+      cDocDes  := Digitos(SStr(jBody["documentoDestino"]))
+      nPeso    := NNum(jBody["pesoMercadoria"])
+      nValor   := NNum(jBody["valorNotaFiscal"])
+      nM3      := NNum(jBody["metragemCubica"])
+      nVol     := Int(NNum(jBody["quantidadeVolume"]))
+      cTipo    := AllTrim(SStr(jBody["tipoTransporte"]))
+      cPagador := Lower(AllTrim(SStr(jBody["pagador"])))
+      cData    := AllTrim(SStr(jBody["dataColeta"]))
+      cTipo    := IIf(Empty(cTipo), "1", cTipo)
+      cPagador := IIf(Empty(cPagador), "remetente", cPagador)
+
+      If Len(cCepDes) != 8
+         jRet := BuildErro(400, "CEP_DESTINO", "Informe o CEP de destino (8 digitos).")
+      ElseIf !Empty(cDocDes) .and. Len(cDocDes) != 11 .and. Len(cDocDes) != 14
+         jRet := BuildErro(400, "DOC_DESTINO", "CPF/CNPJ do destinatario invalido (11 ou 14 digitos).")
+      ElseIf nPeso <= 0 .or. nValor <= 0 .or. nM3 <= 0 .or. nVol < 1
+         jRet := BuildErro(400, "CARGA", "Informe peso, valor da nota, metragem cubica e quantidade de volumes (maiores que zero).")
+      ElseIf !(cTipo $ "1|2")
+         jRet := BuildErro(400, "TIPO_TRANSPORTE", "Tipo de transporte invalido (1 rodoviario, 2 aereo).")
+      ElseIf !(cPagador $ "remetente|destinatario")
+         jRet := BuildErro(400, "PAGADOR", "Pagador invalido (remetente ou destinatario).")
+      ElseIf cPagador == "destinatario" .and. Empty(cDocDes)
+         jRet := BuildErro(400, "DOC_DESTINO", "Frete pago pelo destinatario (FOB): informe o CPF/CNPJ dele.")
+      EndIf
+      If jRet != Nil
+         lRespondido := .T.
+         Break
+      EndIf
+      // data da coleta: AAAA-MM-DD (tela) ou vazia = hoje; nao pode ser passada
+      dColeta := IIf(Empty(cData), Date(), SToD(StrTran(cData, "-", "")))
+      If Empty(dColeta) .or. dColeta < Date()
+         jRet := BuildErro(400, "DATA_COLETA", "Data da coleta invalida ou ja passou.")
+         lRespondido := .T.
+         Break
+      EndIf
+      If !FindFunction("U_JAMEFCOT")
+         jRet := BuildErro(501, "JAMEF_NAO_COMPILADO", "A cotacao da Jamef (JAMEFAPI.tlpp de 03/12) nao esta compilada neste ambiente.")
+         lRespondido := .T.
+         Break
+      EndIf
+
+      cEtapa := "02-origem"
+      cDocEmp := CnpjEmpresa()
+      cCepOri := IIf(Select("SM0") > 0, Digitos(AllTrim(SM0->M0_CEPENT)), "")
+      If Len(cCepOri) != 8 .or. Empty(cDocEmp)
+         jRet := BuildErro(500, "EMPRESA", "CEP de entrega ou CNPJ da empresa (SM0) nao preenchido.")
+         lRespondido := .T.
+         Break
+      EndIf
+      If FindFunction("U_JAMEFFIL")
+         cFil := U_JAMEFFIL(cCepOri, @cAvisoFil)
+      EndIf
+
+      cEtapa := "03-jamef"
+      jEnv["tipoTransporte"]     := cTipo
+      jEnv["documentoDevedor"]   := IIf(cPagador == "destinatario", cDocDes, cDocEmp)
+      jEnv["cepOrigem"]          := cCepOri
+      jEnv["cepDestino"]         := cCepDes
+      jEnv["quantidadeVolume"]   := nVol
+      jEnv["pesoMercadoria"]     := Round(nPeso, 3)
+      jEnv["valorNotaFiscal"]    := Round(nValor, 2)
+      jEnv["metragemCubica"]     := Round(nM3, 4)
+      jEnv["documentoRemetente"] := cDocEmp
+      If !Empty(cDocDes)
+         jEnv["documentoDestino"] := cDocDes
+      EndIf
+      If !Empty(cFil)
+         jEnv["filialOrigem"] := cFil
+      EndIf
+      jEnv["dataColeta"]         := StrZero(Day(dColeta), 2) + "/" + StrZero(Month(dColeta), 2) + "/" + StrZero(Year(dColeta), 4)
+      jJ := U_JAMEFCOT(jEnv, @cErroJ)
+      If ValType(jJ) != "J"
+         jRet := BuildErro(502, "JAMEF_ERRO", "Jamef: " + Ascii(cErroJ))
+         lRespondido := .T.
+         Break
+      EndIf
+      nStatus := IIf(ValType(jJ["status"]) == "N", jJ["status"], 0)
+      If nStatus == 429
+         jRet := BuildErro(429, "JAMEF_LIMITE", "A Jamef limitou as consultas. Tente de novo em alguns segundos.")
+         lRespondido := .T.
+         Break
+      EndIf
+      // 4xx = a Jamef recusou os dados (CEP sem atendimento, campo faltando...):
+      // 422 para a tela mostrar a mensagem dela; 5xx = falha da Jamef
+      If nStatus >= 400 .and. nStatus <= 499
+         jRet := BuildErro(422, "JAMEF_RECUSOU", Ascii(MsgJamef(jJ)))
+         lRespondido := .T.
+         Break
+      EndIf
+      If nStatus < 200 .or. nStatus > 299 .or. ValType(jJ["dado"]) != "A" .or. Len(jJ["dado"]) == 0 .or. ValType(jJ["dado"][1]) != "J"
+         jRet := BuildErro(502, "JAMEF_ERRO", "Jamef respondeu HTTP " + cValToChar(nStatus) + " sem cotacao: " + Ascii(MsgJamef(jJ)))
+         lRespondido := .T.
+         Break
+      EndIf
+
+      cEtapa := "04-resposta"
+      jD := jJ["dado"][1]
+      jCot["numeroCotacao"]        := AllTrim(SStr(jD["numeroCotacao"]))
+      jCot["modalidadeTransporte"] := AllTrim(SStr(jD["modalidadeTransporte"]))
+      jCot["previsaoEntrega"]      := AllTrim(SStr(jD["previsaoEntrega"]))
+      jCot["frete"]                := NNum(jD["frete"])
+      jCot["imposto"]              := NNum(jD["imposto"])
+      jCot["total"]                := NNum(jD["total"])
+      jResp["versao"]       := LG_VERSAO
+      jResp["consultadoEm"] := IsoOut(DToS(Date())) + " " + Time()
+      jResp["cotacao"]      := jCot
+      jResp["mensagem"]     := SStr(jJ["mensagem"])
+      jResp["idCorrelacao"] := SStr(jJ["idCorrelacao"])
+      jResp["enviado"]      := jEnv
+      jResp["avisoFilial"]  := IIf(Empty(cFil), Ascii(IIf(Empty(cAvisoFil), "Filial de origem da Jamef nao consultada.", cAvisoFil)), "")
+      jRet := oRest:setStatusResponse(200, jResp:ToJson())
+      lRespondido := .T.
+
+   Recover Using oErrCap
+      oRest:setKeyHeaderResponse("X-Erro-Etapa", cEtapa)
+      If !lRespondido
+         jRet := BuildErro(500, "ERRO_INTERNO", "etapa=[" + cEtapa + "] " + TxtErro(oErrCap))
+         lRespondido := .T.
+      EndIf
+   End Sequence
+
+   ErrorBlock(bErrOld)
+   If !lRespondido
+      jRet := BuildErro(500, "ERRO_INTERNO", "Erro inesperado.")
+   EndIf
+Return jRet
 
 // Texto da busca em maiusculas e sem acento (a tela ja manda assim; aqui e
 // a garantia para quem chama a API direto)

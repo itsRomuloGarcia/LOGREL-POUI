@@ -4,7 +4,7 @@ Tela PO UI dentro do Protheus para a logística acompanhar e editar os pedidos d
 
 | Parte | Arquivo | Vai para o RPO |
 |---|---|---|
-| API | `API/RESTLOGREL.tlpp` (`getVsLogPedidos`, `putVsLogPedido`, `postVsLogBusca`, `postVsLogCusto`, `getVsLogHistorico`, `getVsLogRevDiag`, `postVsLogEnvio`, `getVsLogRastreio`, `getVsLogRastJamef`), versão `LG_VERSAO` = `2026-12-03b` | sim |
+| API | `API/RESTLOGREL.tlpp` (`getVsLogPedidos`, `putVsLogPedido`, `postVsLogBusca`, `postVsLogCusto`, `getVsLogHistorico`, `getVsLogRevDiag`, `postVsLogEnvio`, `getVsLogRastreio`, `getVsLogRastJamef`, `getVsLogCotPedido`, `postVsLogCotJamef`), versão `LG_VERSAO` = `2026-12-03c` | sim |
 | Tabelas | `COMPAT/LOGRELUPD.prw` (`U_LOGRELUPD`): campos `C5_Z*` (Exportar/Importar) e, desde 19/11/2026, as tabelas ZLC/ZLH (opção Tabelas + carga inicial) | sim |
 | Menu | `LOGRELAPP/LOGRELAPP.PRW` (`U_LOGRELAPP` → `FwCallApp("logrel")`) | sim |
 | Tela | `app/` (Angular 21, PO UI 21.36, `@totvs/protheus-lib-core` 21.1.4) → `app/dist/<ambiente>/logrel.app` | sim (recurso) |
@@ -67,6 +67,8 @@ A tela substitui o passo 4: a data de saída (`C5_FECENT`) põe o pedido na aba 
 - `POST /api/v1/vs-financial-data/logistica/pedidos/busca` `{"pedidos": [...]}` (até 500): pedidos pelo número, **sem filtro** de período, TES, tipo ou resíduo; responde `{versao, pedidos, naoEncontrados}`. A importação usa para os pedidos da planilha que não vieram no GET (lotes de 400). Criada em 13/11/2026 (`2026-11-13c`), depois que o usuário recebeu "Pedido fora da consulta" e pediu que a importação "aceite todos".
 - `GET /api/v1/vs-financial-data/logistica/rastreio?q=<texto>` (`2026-12-02b`): rota da tela de **rastreamento** (consulta para outros usuários, menu `U_LOGRASTRO`), que é **outro repositório**: `itsRomuloGarcia/LOGRASTRO` (`C:\totvs\LOGRASTRO`). Acha por pedido, NF, CPF/CNPJ ou nome (CPF/CNPJ e nome só nos últimos 60 dias), monta pelo `ConsultaPedidos` e responde só os campos do rastreio (`PedidoRastreio`, lista fechada: sem custos, valores, reembolso, histórico, observações internas e telefone). Regras e decisões no CLAUDE.md do LOGRASTRO. **Ao mexer no `ConsultaPedidos`, lembrar que o rastreio usa o mesmo caminho.**
 - `GET /api/v1/vs-financial-data/logistica/rastreio/jamef?pedido=&nf=&serie=` (`2026-12-03a`): eventos da **Jamef** para uma NF do pedido, usados pelo botão do LOGRASTRO.
+- `GET /api/v1/vs-financial-data/logistica/cotacao/pedido?pedido=` (`2026-12-03c`): dados do pedido para a aba **Cotação de frete** do LOGRASTRO (CEP de entrega, CPF/CNPJ, peso, volumes, valor dos itens sem resíduo e sem x923, tipo de frete).
+- `POST /api/v1/vs-financial-data/logistica/cotacao/jamef` (`2026-12-03c`): cotação na **Jamef** (`U_JAMEFCOT`). A origem (CEP/CNPJ da SM0 e a filial da Jamef pelo `U_JAMEFFIL`) vem do servidor. Mostra valores, porque é a cotação. Um 4xx da Jamef volta como 422 com a mensagem dela.
   - A rota confere a NF no pedido (SD2) e se a transportadora da NF (`F2_TRANSP`) ou do pedido (`C5_TRANSP`) é a Jamef. Na SA4, a Jamef é reconhecida pela raiz do CNPJ `20147617` ou por "JAMEF" no nome.
   - Chama o `U_JAMEFRAS` do `JAMEFAPI.tlpp`. Esse fonte fica em `C:\totvs\API-JAMEF`, **fora deste repositório**, e tem regras e pendências próprias no CLAUDE.md de lá.
   - Responde sem `frete.valorFrete`.
@@ -396,6 +398,7 @@ A tela substitui o passo 4: a data de saída (`C5_FECENT`) põe o pedido na aba 
   - **Não compilado nem testado no Protheus.** A tela foi testada com uma API falsa (ver o LOGRASTRO).
 
 ## Pendências
+- **03/12/2026 (cotação Jamef):** compilar o `RESTLOGREL.tlpp` `2026-12-03c`, que já inclui a `03b`, com o `JAMEFAPI.tlpp` novo (`U_JAMEFCOT`/`U_JAMEFFIL`) e o `lograstro.app` com a aba de cotação. A tela da logística não muda.
 - **03/12/2026 (Jamef):** compilar o `RESTLOGREL.tlpp` `2026-12-03b` (a `03b` trata o 422 "Nenhum registro foi localizado" da Jamef como NF sem dados, e não como erro), que já inclui a `02b`, junto com o `JAMEFAPI.tlpp` e o `JAMEFUPD.prw` (`C:\totvs\API-JAMEF`) e o `lograstro.app` de 03/12. A tela da logística não muda. Sem o `JAMEFAPI` compilado, a rota responde 501 e o LOGRASTRO não mostra o botão.
 - **02/12/2026 (2ª):** compilar o `RESTLOGREL.tlpp` `2026-12-02b` (inclui a `02a`; na homologação no ambiente `romulo`) junto com o `LOGRASTRO.PRW` e o `lograstro.app` do repositório LOGRASTRO. A `02b` não muda nada na tela da logística.
 - **02/12/2026:** compilar `RESTLOGREL.tlpp` `2026-12-02a` (na homologação, **no ambiente `romulo`**) e o `logrel.app` (o de 02/12 já inclui a aba Entregas de 25/11). Depois na produção. Colar o `planilha/Codigo.gs` novo no Apps Script. Conferir: gravar uma Observação iFood e vê-la no Histórico.
