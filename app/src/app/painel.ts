@@ -2848,7 +2848,8 @@ export class Painel {
     if (!h.linhas) return '<p class="muted">Carregando…</p>';
     if (!h.linhas.length) return '<p class="muted">Nenhuma alteração registrada ainda. O histórico começa a partir da criação da tabela (alterações feitas pela tela e pela importação).</p>';
     const campoSC5 = Object.fromEntries(Object.entries(CAMPO).map(([k, c]) => [c, k])) as Record<string, keyof PedidoEdicao>;
-    const ORIGEM: Record<string, string> = { '2': 'Importação', '3': 'Carga inicial' };
+    // 4 = JAMEFENT (job que grava a entrega pelo rastreio da Jamef, 03/12/2026)
+    const ORIGEM: Record<string, string> = { '2': 'Importação', '3': 'Carga inicial', '4': 'Jamef automático' };
     const val = (s: string) => (s ? esc(s) : '<span class="muted">(vazio)</span>');
     return `<ul class="hist">${h.linhas
       .map((l) => {
