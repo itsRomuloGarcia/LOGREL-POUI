@@ -197,7 +197,7 @@
 
 Namespace Videosoft.Logistica.Pedidos
 
-#define LG_VERSAO     "2026-12-03a"
+#define LG_VERSAO     "2026-12-03b"
 // Combos da finalizacao sem entrega (gravados na ZLH, nao no SX3)
 #define FIN_MOTIVOS   "E=Extravio;P=Enviado em outro pedido;O=Outro motivo"
 #define FIN_REEMB     "P=Pendente;S=Reembolsado;N=Sem reembolso"
@@ -1088,14 +1088,16 @@ Static Function RastJamef()
          lRespondido := .T.
          Break
       EndIf
-      If nStatus != 404 .and. (nStatus < 200 .or. nStatus > 299)
+      // 422 "Nenhum registro foi localizado" (visto na homologacao da Jamef em
+      // 03/12/2026) e 404 = a Jamef nao tem esta NF: nao e erro, e "ainda sem dados"
+      If nStatus != 404 .and. nStatus != 422 .and. (nStatus < 200 .or. nStatus > 299)
          jRet := BuildErro(502, "JAMEF_ERRO", "Jamef respondeu HTTP " + cValToChar(nStatus) + ": " + Ascii(MsgJamef(jJ)))
          lRespondido := .T.
          Break
       EndIf
 
       cEtapa := "04-resposta"
-      If nStatus != 404
+      If nStatus != 404 .and. nStatus != 422
          aRast := RastSemValor(jJ["dado"])
       EndIf
       jResp["versao"]          := LG_VERSAO
