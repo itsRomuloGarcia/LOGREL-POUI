@@ -1954,18 +1954,18 @@ Static Function ProdHistorico(dDe)
 Return aRet
 
 Static Function Mediana(aNum)
-   Local aS := {}
+   Local aOrd := {}
    Local nM := 0
    If Len(aNum) == 0
       Return 0
    EndIf
-   aS := aClone(aNum)
-   aSort(aS)
-   nM := Int(Len(aS) / 2)
-   If Len(aS) % 2 == 1
-      Return aS[nM + 1]
+   aOrd := aClone(aNum)
+   aSort(aOrd)
+   nM := Int(Len(aOrd) / 2)
+   If Len(aOrd) % 2 == 1
+      Return aOrd[nM + 1]
    EndIf
-Return (aS[nM] + aS[nM + 1]) / 2
+Return (aOrd[nM] + aOrd[nM + 1]) / 2
 
 // valor que mais aparece ("" sem nenhum)
 Static Function Moda(aTxt)
