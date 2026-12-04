@@ -209,6 +209,29 @@
 //   Na mesma versao o GET /logistica/rastreio passou a trazer "obsEntrega"
 //   (C5_ZOBS) em cada pedido: o comentario da logistica aparece no rastreio.
 //
+// PREVISAO DE ENTREGA (2026-12-04a, pedido do usuario em 04/12/2026): aba
+//   "Previsao de entrega" do LOGRASTRO. O usuario informa o CEP ou a
+//   cidade/UF do destino e ve quanto tempo o transporte leva ate la. NAO e
+//   cotacao: nenhum valor sai destas rotas.
+//   GET /logistica/previsao/cidades?uf=SP  cidades da UF que tem cliente ou
+//        fornecedor com CEP (SA1 + SA2), com o CEP mais usado de cada uma.
+//        A tela usa como lista de sugestoes.
+//   GET /logistica/previsao/destino?cep=  ou  ?uf=SP&cidade=CAMPINAS
+//        - com o CEP: UF pela faixa de CEP dos Correios e cidade pelo cadastro
+//          com o mesmo CEP (senao, com o mesmo prefixo de 5 digitos:
+//          "cidadeAproximada");
+//        - com a cidade/UF: o CEP mais usado nos cadastros dessa cidade
+//          (decisao do usuario: a Jamef so aceita CEP);
+//        - "envios": envios da UF nos ultimos LG_PREV_DIAS dias com envio e
+//          entrega lancados (1o envio da SC5: C5_ZDTENV -> C5_ZDTENTR, a 1a
+//          tentativa mesmo com reentrega; envios seguintes da ZLE), com a
+//          transportadora e "mesmaCidade". A tela calcula os dias uteis e as
+//          medias por transportadora (cidade e UF).
+//   GET /logistica/previsao/jamef?cep=&data=AAAA-MM-DD
+//        prazo da Jamef: chama a mesma cotacao (U_JAMEFCOT) com uma carga de
+//        referencia (LG_PREV_*) e devolve SO a previsao e a modalidade.
+//        Atencao: cada consulta cria uma cotacao no sistema da Jamef.
+//
 // Acesso: SEM a trava U_VSAPIACE/MV_VSAPUSR desde 2026-11-18a, por pedido do
 // usuario (18/11/2026). Quem abre a tela pelo menu (U_LOGRELAPP) usa a API.
 // Nao depende mais do VSACESSO.tlpp.
@@ -217,7 +240,7 @@
 
 Namespace Videosoft.Logistica.Pedidos
 
-#define LG_VERSAO     "2026-12-03d"
+#define LG_VERSAO     "2026-12-04a"
 // Combos da finalizacao sem entrega (gravados na ZLH, nao no SX3)
 #define FIN_MOTIVOS   "E=Extravio;P=Enviado em outro pedido;O=Outro motivo"
 #define FIN_REEMB     "P=Pendente;S=Reembolsado;N=Sem reembolso"
@@ -237,6 +260,15 @@ Namespace Videosoft.Logistica.Pedidos
 #define LG_RAST_MAX   50
 // Jamef (2026-12-03a): raiz do CNPJ (Jamef Transportes, Contagem/MG)
 #define LG_JAMEF_RAIZ "20147617"
+// Previsao de entrega (2026-12-04a): historico dos envios dos ultimos N dias,
+// limite de envios devolvidos e a carga de referencia mandada a Jamef (so o
+// prazo interessa; os valores da cotacao nao saem da API)
+#define LG_PREV_DIAS  730
+#define LG_PREV_MAX   5000
+#define LG_PREV_PESO  10
+#define LG_PREV_VALOR 1000
+#define LG_PREV_M3    0.05
+#define LG_UFS        "AC|AL|AM|AP|BA|CE|DF|ES|GO|MA|MG|MS|MT|PA|PB|PE|PI|PR|RJ|RN|RO|RR|RS|SC|SE|SP|TO"
 
 /*/{Protheus.doc} getVsLogPedidos
 Pedidos de entrega: todos os sem nota + os com nota (TES de saida com estoque) do periodo.
@@ -1563,6 +1595,572 @@ Static Function CotJamef()
       jRet := BuildErro(500, "ERRO_INTERNO", "Erro inesperado.")
    EndIf
 Return jRet
+
+// ----------------------------------------------------------------------------
+// Previsao de entrega (2026-12-04a): aba "Previsao de entrega" do LOGRASTRO
+// ----------------------------------------------------------------------------
+
+/*/{Protheus.doc} getVsLogPrevCidades
+Cidades de uma UF que tem cliente ou fornecedor com CEP, com o CEP mais usado.
+@type function
+@author Romulo Garcia
+@since 04/12/2026
+@queryparam uf, Character, sigla da UF
+/*/
+@Get("/api/v1/vs-financial-data/logistica/previsao/cidades")
+User Function getVsLogPrevCidades() as Logical
+Return PrevCidades()
+
+Static Function PrevCidades()
+   Local jQuery      := Nil
+   Local jResp       := JsonObject():New()
+   Local jC          := Nil
+   Local jRet        := Nil
+   Local bErrOld     := ErrorBlock({|oE| Break(oE) })
+   Local oErrCap     := Nil
+   Local cEtapa      := "00-inicio"
+   Local lRespondido := .F.
+   Local cUf         := ""
+   Local aCid        := {}
+   Local aLista      := {}
+   Local nI          := 0
+
+   oRest:setKeyHeaderResponse("Content-Type", "application/json; charset=UTF-8")
+   oRest:setKeyHeaderResponse("Access-Control-Allow-Origin", "*")
+
+   Begin Sequence
+      jQuery := oRest:getQueryRequest()
+      If ValType(jQuery) != "J" .and. ValType(jQuery) != "O"
+         jQuery := JsonObject():New()
+      EndIf
+      cEtapa := "01-parametros"
+      cUf := Upper(AllTrim(SStr(jQuery["uf"])))
+      If Len(cUf) != 2 .or. !(cUf $ LG_UFS)
+         jRet := BuildErro(400, "UF", "Informe a UF (sigla com 2 letras).")
+         lRespondido := .T.
+         Break
+      EndIf
+
+      cEtapa := "02-cadastros"
+      aCid := CidadesUf(cUf)
+      For nI := 1 to Len(aCid)
+         jC := JsonObject():New()
+         jC["cidade"]    := TxtOut(aCid[nI][1])
+         jC["cep"]       := aCid[nI][3]
+         jC["cadastros"] := aCid[nI][4]
+         aAdd(aLista, jC)
+      Next nI
+      jResp["versao"]  := LG_VERSAO
+      jResp["uf"]      := cUf
+      jResp["cidades"] := aLista
+      jRet := oRest:setStatusResponse(200, jResp:ToJson())
+      lRespondido := .T.
+
+   Recover Using oErrCap
+      oRest:setKeyHeaderResponse("X-Erro-Etapa", cEtapa)
+      If !lRespondido
+         jRet := BuildErro(500, "ERRO_INTERNO", "etapa=[" + cEtapa + "] " + TxtErro(oErrCap))
+         lRespondido := .T.
+      EndIf
+   End Sequence
+
+   ErrorBlock(bErrOld)
+   If !lRespondido
+      jRet := BuildErro(500, "ERRO_INTERNO", "Erro inesperado.")
+   EndIf
+Return jRet
+
+/*/{Protheus.doc} getVsLogPrevDestino
+Destino da previsao de entrega (CEP, cidade, UF) e o historico dos envios da UF.
+@type function
+@author Romulo Garcia
+@since 04/12/2026
+@queryparam cep, Character, CEP do destino (ou uf + cidade)
+@queryparam uf, Character, sigla da UF (com cidade)
+@queryparam cidade, Character, nome da cidade (com uf)
+/*/
+@Get("/api/v1/vs-financial-data/logistica/previsao/destino")
+User Function getVsLogPrevDestino() as Logical
+Return PrevDestino()
+
+Static Function PrevDestino()
+   Local jQuery      := Nil
+   Local jResp       := JsonObject():New()
+   Local jRet        := Nil
+   Local bErrOld     := ErrorBlock({|oE| Break(oE) })
+   Local oErrCap     := Nil
+   Local cEtapa      := "00-inicio"
+   Local lRespondido := .F.
+   Local cCep        := ""
+   Local cUf         := ""
+   Local cCidade     := ""
+   Local cNorm       := ""
+   Local cOrigem     := ""
+   Local cExist      := ""
+   Local aCid        := {}
+   Local aCad        := {}
+   Local aEnv        := {}
+   Local lAprox      := .F.
+   Local lHist       := .F.
+   Local lMais       := .F.
+   Local nCad        := 0
+   Local nPos        := 0
+
+   oRest:setKeyHeaderResponse("Content-Type", "application/json; charset=UTF-8")
+   oRest:setKeyHeaderResponse("Access-Control-Allow-Origin", "*")
+
+   Begin Sequence
+      jQuery := oRest:getQueryRequest()
+      If ValType(jQuery) != "J" .and. ValType(jQuery) != "O"
+         jQuery := JsonObject():New()
+      EndIf
+
+      cEtapa := "01-parametros"
+      cCep := Digitos(SStr(jQuery["cep"]))
+      cUf  := Upper(AllTrim(SStr(jQuery["uf"])))
+      If !Empty(cCep)
+         If Len(cCep) != 8 .or. cCep == "00000000"
+            jRet := BuildErro(400, "CEP", "CEP invalido: informe os 8 digitos.")
+            lRespondido := .T.
+            Break
+         EndIf
+      ElseIf Len(cUf) != 2 .or. !(cUf $ LG_UFS) .or. Empty(NormCid(TermoBusca(SStr(jQuery["cidade"]))))
+         jRet := BuildErro(400, "DESTINO", "Informe o CEP ou a cidade e a UF do destino.")
+         lRespondido := .T.
+         Break
+      EndIf
+
+      cEtapa := "02-destino"
+      If !Empty(cCep)
+         // CEP informado: UF pela faixa dos Correios, cidade pelo cadastro
+         cOrigem := "informado"
+         cUf     := UfDoCep(cCep)
+         // {{cidade, UF do cadastro, qtd}}: mesmo CEP; senao, mesmo prefixo de 5 digitos
+         aCad    := Cadastros("EST", "{P}CEP IN (?, ?)", {cCep, Left(cCep, 5) + "-" + Right(cCep, 3)})
+         If Len(aCad) == 0
+            aCad   := Cadastros("EST", "{P}CEP LIKE ?", {Left(cCep, 5) + "%"})
+            lAprox := Len(aCad) > 0
+         EndIf
+         // a cidade do cadastro tem que ser da mesma UF do CEP; CEP fora das
+         // faixas conhecidas fica com a UF do cadastro
+         nPos := aScan(aCad, {|x| Empty(cUf) .or. Upper(x[2]) == cUf})
+         If nPos > 0
+            cCidade := AllTrim(aCad[nPos][1])
+            cNorm   := NormCid(cCidade)
+            If Empty(cUf) .and. Len(aCad[nPos][2]) == 2 .and. (Upper(aCad[nPos][2]) $ LG_UFS)
+               cUf := Upper(aCad[nPos][2])
+            EndIf
+         Else
+            lAprox := .F.
+         EndIf
+         If Empty(cUf)
+            jRet := BuildErro(404, "CEP_SEM_UF", "Nao foi possivel saber a UF do CEP " + cCep + ".")
+            lRespondido := .T.
+            Break
+         EndIf
+      Else
+         // cidade/UF: o CEP mais usado nos cadastros da cidade (a Jamef so aceita CEP)
+         cOrigem := "cadastro"
+         cNorm   := NormCid(TermoBusca(SStr(jQuery["cidade"])))
+         aCid    := CidadesUf(cUf)
+         nPos    := aScan(aCid, {|x| x[2] == cNorm})
+         If nPos == 0
+            jRet := BuildErro(404, "CIDADE_SEM_CADASTRO", "Nenhum cliente ou fornecedor com CEP em " + cNorm + "/" + cUf + ". Informe o CEP do destino.")
+            lRespondido := .T.
+            Break
+         EndIf
+         cCidade := aCid[nPos][1]
+         cCep    := aCid[nPos][3]
+         nCad    := aCid[nPos][4]
+      EndIf
+
+      cEtapa := "03-historico"
+      cExist := ColunasExistentes()
+      lHist  := "|C5_ZDTENV|" $ cExist .and. "|C5_ZDTENTR|" $ cExist
+      If lHist
+         aEnv := EnviosUf(cUf, cNorm, ("|C5_ZREENTR|" $ cExist), TemTab("ZLE"), @lMais)
+      EndIf
+
+      cEtapa := "04-resposta"
+      jResp["versao"]           := LG_VERSAO
+      jResp["cep"]              := cCep
+      jResp["uf"]               := cUf
+      jResp["cidade"]           := TxtOut(cCidade)
+      jResp["cidadeAproximada"] := lAprox
+      jResp["origemCep"]        := cOrigem
+      jResp["cadastros"]        := nCad
+      jResp["temHistorico"]     := lHist
+      jResp["diasHistorico"]    := LG_PREV_DIAS
+      jResp["maisEnvios"]       := lMais
+      jResp["envios"]           := aEnv
+      jResp["jamef"]            := TranspJamef()
+      jResp["jamefAtivo"]       := FindFunction("U_JAMEFCOT")
+      jRet := oRest:setStatusResponse(200, jResp:ToJson())
+      lRespondido := .T.
+
+   Recover Using oErrCap
+      oRest:setKeyHeaderResponse("X-Erro-Etapa", cEtapa)
+      If !lRespondido
+         jRet := BuildErro(500, "ERRO_INTERNO", "etapa=[" + cEtapa + "] " + TxtErro(oErrCap))
+         lRespondido := .T.
+      EndIf
+   End Sequence
+
+   ErrorBlock(bErrOld)
+   If !lRespondido
+      jRet := BuildErro(500, "ERRO_INTERNO", "Erro inesperado.")
+   EndIf
+Return jRet
+
+/*/{Protheus.doc} getVsLogPrevJamef
+Prazo de entrega da Jamef ate um CEP: a cotacao com uma carga de referencia,
+devolvendo so a previsao e a modalidade (sem valores).
+@type function
+@author Romulo Garcia
+@since 04/12/2026
+@queryparam cep, Character, CEP do destino (8 digitos)
+@queryparam data, Character, opcional. Data da coleta AAAA-MM-DD (padrao hoje)
+/*/
+@Get("/api/v1/vs-financial-data/logistica/previsao/jamef")
+User Function getVsLogPrevJamef() as Logical
+Return PrevJamef()
+
+Static Function PrevJamef()
+   Local jQuery      := Nil
+   Local jResp       := JsonObject():New()
+   Local jEnv        := JsonObject():New()
+   Local jCarga      := JsonObject():New()
+   Local jJ          := Nil
+   Local jD          := Nil
+   Local jRet        := Nil
+   Local bErrOld     := ErrorBlock({|oE| Break(oE) })
+   Local oErrCap     := Nil
+   Local cEtapa      := "00-inicio"
+   Local lRespondido := .F.
+   Local cCep        := ""
+   Local cData       := ""
+   Local cCepOri     := ""
+   Local cDocEmp     := ""
+   Local cFil        := ""
+   Local cErroJ      := ""
+   Local cAvisoFil   := ""
+   Local nStatus     := 0
+   Local dColeta     := CToD("")
+
+   oRest:setKeyHeaderResponse("Content-Type", "application/json; charset=UTF-8")
+   oRest:setKeyHeaderResponse("Access-Control-Allow-Origin", "*")
+
+   Begin Sequence
+      jQuery := oRest:getQueryRequest()
+      If ValType(jQuery) != "J" .and. ValType(jQuery) != "O"
+         jQuery := JsonObject():New()
+      EndIf
+
+      cEtapa := "01-parametros"
+      cCep  := Digitos(SStr(jQuery["cep"]))
+      cData := AllTrim(SStr(jQuery["data"]))
+      If Len(cCep) != 8 .or. cCep == "00000000"
+         jRet := BuildErro(400, "CEP", "CEP invalido: informe os 8 digitos.")
+         lRespondido := .T.
+         Break
+      EndIf
+      dColeta := IIf(Empty(cData), Date(), SToD(StrTran(cData, "-", "")))
+      If Empty(dColeta) .or. dColeta < Date()
+         jRet := BuildErro(400, "DATA_COLETA", "Data de saida invalida ou ja passou.")
+         lRespondido := .T.
+         Break
+      EndIf
+      If !FindFunction("U_JAMEFCOT")
+         jRet := BuildErro(501, "JAMEF_NAO_COMPILADO", "A cotacao da Jamef (JAMEFAPI.tlpp de 03/12) nao esta compilada neste ambiente.")
+         lRespondido := .T.
+         Break
+      EndIf
+
+      cEtapa := "02-origem"
+      cDocEmp := CnpjEmpresa()
+      cCepOri := IIf(Select("SM0") > 0, Digitos(AllTrim(SM0->M0_CEPENT)), "")
+      If Len(cCepOri) != 8 .or. Empty(cDocEmp)
+         jRet := BuildErro(500, "EMPRESA", "CEP de entrega ou CNPJ da empresa (SM0) nao preenchido.")
+         lRespondido := .T.
+         Break
+      EndIf
+      If FindFunction("U_JAMEFFIL")
+         cFil := U_JAMEFFIL(cCepOri, @cAvisoFil)
+      EndIf
+
+      cEtapa := "03-jamef"
+      // carga de referencia: so a previsao interessa (os valores nao saem daqui)
+      jEnv["tipoTransporte"]     := "1"
+      jEnv["documentoDevedor"]   := cDocEmp
+      jEnv["cepOrigem"]          := cCepOri
+      jEnv["cepDestino"]         := cCep
+      jEnv["quantidadeVolume"]   := 1
+      jEnv["pesoMercadoria"]     := LG_PREV_PESO
+      jEnv["valorNotaFiscal"]    := LG_PREV_VALOR
+      jEnv["metragemCubica"]     := LG_PREV_M3
+      jEnv["documentoRemetente"] := cDocEmp
+      If !Empty(cFil)
+         jEnv["filialOrigem"] := cFil
+      EndIf
+      jEnv["dataColeta"]         := StrZero(Day(dColeta), 2) + "/" + StrZero(Month(dColeta), 2) + "/" + StrZero(Year(dColeta), 4)
+      jJ := U_JAMEFCOT(jEnv, @cErroJ)
+      If ValType(jJ) != "J"
+         jRet := BuildErro(502, "JAMEF_ERRO", "Jamef: " + Ascii(cErroJ))
+         lRespondido := .T.
+         Break
+      EndIf
+      nStatus := IIf(ValType(jJ["status"]) == "N", jJ["status"], 0)
+      If nStatus == 429
+         jRet := BuildErro(429, "JAMEF_LIMITE", "A Jamef limitou as consultas. Tente de novo em alguns segundos.")
+         lRespondido := .T.
+         Break
+      EndIf
+      // 4xx = a Jamef recusou (por exemplo, CEP que ela nao atende)
+      If nStatus >= 400 .and. nStatus <= 499
+         jRet := BuildErro(422, "JAMEF_RECUSOU", Ascii(MsgJamef(jJ)))
+         lRespondido := .T.
+         Break
+      EndIf
+      If nStatus < 200 .or. nStatus > 299 .or. ValType(jJ["dado"]) != "A" .or. Len(jJ["dado"]) == 0 .or. ValType(jJ["dado"][1]) != "J"
+         jRet := BuildErro(502, "JAMEF_ERRO", "Jamef respondeu HTTP " + cValToChar(nStatus) + " sem previsao: " + Ascii(MsgJamef(jJ)))
+         lRespondido := .T.
+         Break
+      EndIf
+
+      cEtapa := "04-resposta"
+      jD := jJ["dado"][1]
+      jCarga["pesoKg"]  := LG_PREV_PESO
+      jCarga["volumes"] := 1
+      jCarga["m3"]      := LG_PREV_M3
+      jResp["versao"]               := LG_VERSAO
+      jResp["consultadoEm"]         := IsoOut(DToS(Date())) + " " + Time()
+      jResp["cep"]                  := cCep
+      jResp["cepOrigem"]            := cCepOri
+      jResp["filialOrigem"]         := cFil
+      jResp["dataColeta"]           := IsoOut(DToS(dColeta))
+      jResp["previsaoEntrega"]      := AllTrim(SStr(jD["previsaoEntrega"]))
+      jResp["modalidadeTransporte"] := AllTrim(SStr(jD["modalidadeTransporte"]))
+      jResp["mensagem"]             := SStr(jJ["mensagem"])
+      jResp["idCorrelacao"]         := SStr(jJ["idCorrelacao"])
+      jResp["avisoFilial"]          := IIf(Empty(cFil), Ascii(IIf(Empty(cAvisoFil), "Filial de origem da Jamef nao consultada.", cAvisoFil)), "")
+      jResp["cargaReferencia"]      := jCarga
+      jRet := oRest:setStatusResponse(200, jResp:ToJson())
+      lRespondido := .T.
+
+   Recover Using oErrCap
+      oRest:setKeyHeaderResponse("X-Erro-Etapa", cEtapa)
+      If !lRespondido
+         jRet := BuildErro(500, "ERRO_INTERNO", "etapa=[" + cEtapa + "] " + TxtErro(oErrCap))
+         lRespondido := .T.
+      EndIf
+   End Sequence
+
+   ErrorBlock(bErrOld)
+   If !lRespondido
+      jRet := BuildErro(500, "ERRO_INTERNO", "Erro inesperado.")
+   EndIf
+Return jRet
+
+// Nome de cidade para comparar: maiusculas, sem acento, so letras, digitos e
+// um espaco entre as palavras ("Santa Barbara d'Oeste" = "SANTA BARBARA DOESTE")
+Static Function NormCid(cTxt)
+   Local cR   := Upper(AllTrim(SStr(cTxt)))
+   Local cOut := ""
+   Local cC   := ""
+   Local nI   := 0
+   If FindFunction("FWNOACCENT")
+      cR := FwNoAccent(cR)
+   EndIf
+   For nI := 1 to Len(cR)
+      cC := SubStr(cR, nI, 1)
+      If IsAlpha(cC) .or. IsDigit(cC)
+         cOut += cC
+      ElseIf cC == " " .and. !Empty(cOut) .and. !(Right(cOut, 1) == " ")
+         cOut += " "
+      EndIf
+   Next nI
+Return AllTrim(cOut)
+
+// UF pela faixa de CEP dos Correios (5 primeiros digitos); fora das faixas = ""
+Static Function UfDoCep(cCep)
+   Local nP := Val(Left(cCep, 5))
+   Local nI := 0
+   Local aF := {{1000, 19999, "SP"}, {20000, 28999, "RJ"}, {29000, 29999, "ES"}, {30000, 39999, "MG"}, ;
+      {40000, 48999, "BA"}, {49000, 49999, "SE"}, {50000, 56999, "PE"}, {57000, 57999, "AL"}, ;
+      {58000, 58999, "PB"}, {59000, 59999, "RN"}, {60000, 63999, "CE"}, {64000, 64999, "PI"}, ;
+      {65000, 65999, "MA"}, {66000, 68899, "PA"}, {68900, 68999, "AP"}, {69000, 69299, "AM"}, ;
+      {69300, 69399, "RR"}, {69400, 69899, "AM"}, {69900, 69999, "AC"}, {70000, 72799, "DF"}, ;
+      {72800, 72999, "GO"}, {73000, 73699, "DF"}, {73700, 76799, "GO"}, {76800, 76999, "RO"}, ;
+      {77000, 77999, "TO"}, {78000, 78899, "MT"}, {79000, 79999, "MS"}, {80000, 87999, "PR"}, ;
+      {88000, 89999, "SC"}, {90000, 99999, "RS"}}
+   If Len(cCep) != 8
+      Return ""
+   EndIf
+   For nI := 1 to Len(aF)
+      If nP >= aF[nI][1] .and. nP <= aF[nI][2]
+         Return aF[nI][3]
+      EndIf
+   Next nI
+Return ""
+
+// Clientes (SA1) e fornecedores (SA2) agrupados por cidade e outra coluna
+// (cCol2 = CEP ou EST): {{MUN, COL2, QTD}, ...}, mais usados primeiro.
+// cCond usa {P} no lugar do prefixo (A1_/A2_) e os binds vao para as duas.
+Static Function Cadastros(cCol2, cCond, aB)
+   Local aRet   := {}
+   Local cQuery := ""
+   Local cAl    := ""
+   Local oStmt  := Nil
+   Local nB     := 0
+   Local nI     := 0
+   cQuery := "SELECT MUN, COL2, COUNT(*) AS QTD FROM ( "
+   cQuery += "  SELECT A1_MUN AS MUN, A1_" + cCol2 + " AS COL2 FROM " + RetSqlName("SA1") + " "
+   cQuery += "   WHERE (A1_FILIAL = ? OR A1_FILIAL = ' ') AND D_E_L_E_T_ = ' ' AND " + StrTran(cCond, "{P}", "A1_") + " "
+   cQuery += "  UNION ALL "
+   cQuery += "  SELECT A2_MUN AS MUN, A2_" + cCol2 + " AS COL2 FROM " + RetSqlName("SA2") + " "
+   cQuery += "   WHERE (A2_FILIAL = ? OR A2_FILIAL = ' ') AND D_E_L_E_T_ = ' ' AND " + StrTran(cCond, "{P}", "A2_") + " "
+   cQuery += ") T WHERE MUN <> ' ' GROUP BY MUN, COL2 ORDER BY QTD DESC, MUN "
+   oStmt := FWExecStatement():New(cQuery)
+   oStmt:SetString(1, FWxFilial("SA1"))
+   For nI := 1 to Len(aB)
+      oStmt:SetString(1 + nI, aB[nI])
+   Next nI
+   nB := Len(aB) + 2
+   oStmt:SetString(nB, FWxFilial("SA2"))
+   For nI := 1 to Len(aB)
+      oStmt:SetString(nB + nI, aB[nI])
+   Next nI
+   cAl := oStmt:OpenAlias(GetNextAlias())
+   If !Empty(cAl) .and. Select(cAl) > 0
+      Do While !(cAl)->(Eof())
+         aAdd(aRet, {AllTrim(SStr((cAl)->MUN)), AllTrim(SStr((cAl)->COL2)), NNum((cAl)->QTD)})
+         (cAl)->(DbSkip())
+      EndDo
+      (cAl)->(DbCloseArea())
+   EndIf
+   oStmt:Destroy()
+Return aRet
+
+// Cidades da UF com CEP valido nos cadastros: {{nome, nome normalizado, CEP
+// mais usado, quantidade de cadastros}, ...} em ordem de nome. CEP de outra UF
+// (cadastro errado) nao conta.
+Static Function CidadesUf(cUf)
+   Local aRet  := {}
+   Local aCad  := Cadastros("CEP", "{P}EST = ?", {cUf})
+   Local jIdx  := JsonObject():New()
+   Local cNorm := ""
+   Local cCep  := ""
+   Local nI    := 0
+   Local nPos  := 0
+   For nI := 1 to Len(aCad)
+      cCep  := Digitos(aCad[nI][2])
+      cNorm := NormCid(aCad[nI][1])
+      If Len(cCep) != 8 .or. cCep == "00000000" .or. Empty(cNorm) .or. !(UfDoCep(cCep) == cUf)
+         Loop
+      EndIf
+      nPos := IIf(ValType(jIdx[cNorm]) == "N", jIdx[cNorm], 0)
+      If nPos == 0
+         // 1a linha da cidade = CEP mais usado (a consulta vem por quantidade)
+         aAdd(aRet, {aCad[nI][1], cNorm, cCep, aCad[nI][3]})
+         jIdx[cNorm] := Len(aRet)
+      Else
+         aRet[nPos][4] += aCad[nI][3]
+      EndIf
+   Next nI
+   aSort(aRet, , , {|x, y| x[2] < y[2]})
+Return aRet
+
+// Envios da UF com envio e entrega lancados nos ultimos LG_PREV_DIAS dias: o 1o
+// envio da SC5 (C5_ZDTENV -> C5_ZDTENTR) e os seguintes da ZLE. A cidade e a do
+// cliente de entrega (SA2 na devolucao/beneficiamento), como nos Quadros.
+Static Function EnviosUf(cUf, cNorm, lReent, lZle, lMais)
+   Local aRet   := {}
+   Local cJoin  := ""
+   Local cCid   := ""
+   Local cUfSql := ""
+   Local cQuery := ""
+   Local cDe    := DToS(Date() - LG_PREV_DIAS)
+   Local nQ     := 0
+
+   lMais  := .F.
+   cCid   := "CASE WHEN SC5.C5_TIPO IN ('D','B') THEN SFE.A2_MUN ELSE SAE.A1_MUN END"
+   cUfSql := "CASE WHEN SC5.C5_TIPO IN ('D','B') THEN SFE.A2_EST ELSE SAE.A1_EST END"
+   cJoin := "LEFT JOIN " + RetSqlName("SA1") + " SAE ON (SAE.A1_FILIAL = '" + FWxFilial("SA1") + "' OR SAE.A1_FILIAL = ' ') "
+   cJoin += "    AND SAE.A1_COD = SC5.C5_CLIENT AND SAE.A1_LOJA = SC5.C5_LOJAENT AND SC5.C5_TIPO NOT IN ('D','B') AND SAE.D_E_L_E_T_ = ' ' "
+   cJoin += "LEFT JOIN " + RetSqlName("SA2") + " SFE ON (SFE.A2_FILIAL = '" + FWxFilial("SA2") + "' OR SFE.A2_FILIAL = ' ') "
+   cJoin += "    AND SFE.A2_COD = SC5.C5_CLIENT AND SFE.A2_LOJA = SC5.C5_LOJAENT AND SC5.C5_TIPO IN ('D','B') AND SFE.D_E_L_E_T_ = ' ' "
+
+   For nQ := 1 to IIf(lZle, 2, 1)
+      If nQ == 1
+         cQuery := "SELECT SC5.C5_NUM AS PEDIDO, ' ' AS NF, SC5.C5_ZDTENV AS ENVIO, SC5.C5_ZDTENTR AS ENTREGA, "
+         cQuery += IIf(lReent, "SC5.C5_ZREENTR", "' '") + " AS REENTR, SC5.C5_TRANSP AS TRANSP, "
+         cQuery += "SA4.A4_NOME AS TNOME, SA4.A4_NREDUZ AS TRED, " + cCid + " AS CIDADE "
+         cQuery += "FROM " + RetSqlName("SC5") + " SC5 " + cJoin
+         cQuery += "LEFT JOIN " + RetSqlName("SA4") + " SA4 ON (SA4.A4_FILIAL = '" + FWxFilial("SA4") + "' OR SA4.A4_FILIAL = ' ') "
+         cQuery += "    AND SA4.A4_COD = SC5.C5_TRANSP AND SC5.C5_TRANSP <> ' ' AND SA4.D_E_L_E_T_ = ' ' "
+         cQuery += "WHERE SC5.C5_FILIAL = ? AND SC5.D_E_L_E_T_ = ' ' "
+         cQuery += "  AND SC5.C5_ZDTENV >= ? AND SC5.C5_ZDTENTR <> ' ' AND SC5.C5_ZDTENTR >= SC5.C5_ZDTENV "
+         cQuery += "  AND " + cUfSql + " = ? "
+      Else
+         cQuery := "SELECT ZLE.ZLE_PEDIDO AS PEDIDO, ZLE.ZLE_NF AS NF, ZLE.ZLE_DTENV AS ENVIO, ZLE.ZLE_DTENTR AS ENTREGA, "
+         cQuery += "' ' AS REENTR, ZLE.ZLE_TRANSP AS TRANSP, SA4.A4_NOME AS TNOME, SA4.A4_NREDUZ AS TRED, " + cCid + " AS CIDADE "
+         cQuery += "FROM " + RetSqlName("ZLE") + " ZLE "
+         cQuery += "INNER JOIN " + RetSqlName("SC5") + " SC5 ON SC5.C5_FILIAL = ? AND RTRIM(SC5.C5_NUM) = RTRIM(ZLE.ZLE_PEDIDO) AND SC5.D_E_L_E_T_ = ' ' "
+         cQuery += cJoin
+         cQuery += "LEFT JOIN " + RetSqlName("SA4") + " SA4 ON (SA4.A4_FILIAL = '" + FWxFilial("SA4") + "' OR SA4.A4_FILIAL = ' ') "
+         cQuery += "    AND SA4.A4_COD = ZLE.ZLE_TRANSP AND ZLE.ZLE_TRANSP <> ' ' AND SA4.D_E_L_E_T_ = ' ' "
+         cQuery += "WHERE ZLE.ZLE_FILIAL = ? AND ZLE.D_E_L_E_T_ = ' ' "
+         cQuery += "  AND ZLE.ZLE_DTENV >= ? AND ZLE.ZLE_DTENTR <> ' ' AND ZLE.ZLE_DTENTR >= ZLE.ZLE_DTENV "
+         cQuery += "  AND " + cUfSql + " = ? "
+      EndIf
+      If !EnviosQry(cQuery, IIf(nQ == 1, {FWxFilial("SC5"), cDe, cUf}, {FWxFilial("SC5"), FWxFilial("ZLE"), cDe, cUf}), cNorm, @aRet)
+         lMais := .T.
+         Exit
+      EndIf
+   Next nQ
+Return aRet
+
+// Le uma consulta de envios para aRet; .F. = passou do limite LG_PREV_MAX
+Static Function EnviosQry(cQuery, aB, cNorm, aRet)
+   Local cAl   := ""
+   Local oStmt := FWExecStatement():New(cQuery)
+   Local jE    := Nil
+   Local cNome := ""
+   Local lOk   := .T.
+   Local nI    := 0
+   For nI := 1 to Len(aB)
+      oStmt:SetString(nI, aB[nI])
+   Next nI
+   cAl := oStmt:OpenAlias(GetNextAlias())
+   If Empty(cAl) .or. Select(cAl) == 0
+      oStmt:Destroy()
+      UserException("Nao foi possivel ler o historico de envios.")
+   EndIf
+   Do While !(cAl)->(Eof())
+      If Len(aRet) >= LG_PREV_MAX
+         lOk := .F.
+         Exit
+      EndIf
+      cNome := AllTrim(SStr((cAl)->TRED))
+      If Empty(cNome)
+         cNome := AllTrim(SStr((cAl)->TNOME))
+      EndIf
+      jE := JsonObject():New()
+      jE["pedido"]             := AllTrim(SStr((cAl)->PEDIDO))
+      jE["nf"]                 := AllTrim(SStr((cAl)->NF))
+      jE["envio"]              := IsoOut((cAl)->ENVIO)
+      jE["entrega"]            := IsoOut((cAl)->ENTREGA)
+      jE["reentrega"]          := SimNao((cAl)->REENTR) == "SIM"
+      jE["transportadora"]     := AllTrim(SStr((cAl)->TRANSP))
+      jE["transportadoraNome"] := TxtOut(cNome)
+      jE["cidade"]             := TxtOut((cAl)->CIDADE)
+      jE["mesmaCidade"]        := !Empty(cNorm) .and. NormCid((cAl)->CIDADE) == cNorm
+      aAdd(aRet, jE)
+      (cAl)->(DbSkip())
+   EndDo
+   (cAl)->(DbCloseArea())
+   oStmt:Destroy()
+Return lOk
 
 // Texto da busca em maiusculas e sem acento (a tela ja manda assim; aqui e
 // a garantia para quem chama a API direto)
