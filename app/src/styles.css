@@ -536,12 +536,27 @@ html, body { margin: 0; background: var(--bg); }
 .rx .jm-item p { margin: 0; font-size: 13px; line-height: 1.5; }
 .rx .jm-trilha { list-style: none; margin: 0; padding: 0; font-size: 13px; }
 .rx .jm-trilha li { position: relative; padding: 0 0 12px 24px; }
-.rx .jm-trilha li::before { content: ""; position: absolute; left: 4px; top: 4px; width: 10px; height: 10px; border-radius: 50%; background: var(--ok); }
-.rx .jm-trilha li.atual::before { background: var(--surface); border: 3px solid var(--accent); width: 6px; height: 6px; }
-.rx .jm-trilha li.fim b { color: var(--ok); }
+.rx .jm-trilha li::before { content: ""; position: absolute; left: 4px; top: 4px; width: 10px; height: 10px; border-radius: 50%; background: var(--jm, var(--ok)); }
+.rx .jm-trilha li.atual::before { background: var(--surface); border: 3px solid var(--jm, var(--accent)); width: 6px; height: 6px; }
+.rx .jm-trilha li.futuro::before { background: var(--surface); border: 2px solid #b8c4cc; width: 8px; height: 8px; }
+.rx .jm-trilha li.futuro b { color: var(--muted); font-weight: 600; }
 .rx .jm-trilha li::after { content: ""; position: absolute; left: 8px; top: 16px; bottom: 0; width: 2px; background: var(--line); }
+.rx .jm-trilha li.feito::after { background: var(--jm, var(--line)); }
 .rx .jm-trilha li:last-child::after { display: none; }
+.rx .jm-trilha li .pill { margin-left: 4px; }
 .rx .jm-local { color: var(--muted); font-size: 12.5px; }
+/* cor pela situacao (04/12/2026, igual ao LOGRASTRO): entregue verde, em transporte laranja, atrasado vermelho */
+.rx .jm-res { --jm: var(--ok); --jm-soft: #e7f3e8; gap: 14px; }
+.rx .jm-res.tra { --jm: #c2541f; --jm-soft: #fdf0e8; }
+.rx .jm-res.atr { --jm: var(--crit); --jm-soft: #fdecea; }
+.rx .jm-status { display: flex; flex-direction: column; gap: 3px; border-left: 5px solid var(--jm); background: var(--jm-soft); border-radius: 8px; padding: 10px 14px; }
+.rx .jm-status .jm-tit { font-size: 18px; font-weight: 800; color: var(--jm); line-height: 1.25; }
+.rx .jm-status .jm-sub { font-size: 14px; }
+.rx .jm-status .jm-ult { font-size: 13px; color: var(--muted); }
+.rx .jm-res .pill.agora { background: var(--jm); color: #fff; }
+.rx .jm-dados { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px 16px; margin: 0; font-size: 13px; }
+.rx .jm-dados dt { color: var(--muted); font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.02em; }
+.rx .jm-dados dd { margin: 2px 0 0; line-height: 1.4; }
 
 /* Logistica: numeros de serie na linha do produto (16/11/2026) */
 .rx .series-rot { display: block; margin-top: 6px; font-size: 11px; font-weight: 700; letter-spacing: .3px; text-transform: uppercase; color: var(--fg-2, var(--fg)); opacity: .75; }

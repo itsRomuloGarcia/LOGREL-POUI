@@ -420,7 +420,48 @@ const fmtHora = (s?: string) => {
   const h = (s || '').slice(11, 16);
   return d ? `${d}${/^\d\d:\d\d$/.test(h) ? ` ${h}` : ''}` : '';
 };
-const localTxt = (l?: LocalJamef) => [l?.cidade, l?.uf].filter(Boolean).join('/');
+/** Situacao do envio na Jamef: entregue, em transporte, atrasado (muda as cores da janela) */
+type JmEstado = 'ent' | 'tra' | 'atr';
+/** Status da Jamef (MAIUSCULO, sem acento) em frase legivel; desconhecido = so a 1a letra maiuscula.
+ *  Igual ao rastreio.ts do LOGRASTRO (03/12/2026): mudou la, mudar aqui */
+const STATUS_JM: [RegExp, string][] = [
+  [/ENTREGA REALIZADA/i, 'Entregue ao destinatário'],
+  [/DOCUMENTO ASSINADO/i, 'Comprovante de entrega assinado'],
+  [/SAIDA EM VIAGEM DE ENTREGA|SAIU PARA ENTREGA|EM ROTA DE ENTREGA/i, 'Saiu para entrega'],
+  [/CHEGADA NA FILIAL DE DESTINO/i, 'Chegou na filial de destino'],
+  [/CHEGADA.*TRANSFER/i, 'Chegou na filial de transferência'],
+  [/SAIDA.*TRANSFER/i, 'Saiu em transferência entre filiais'],
+  [/PROCESSO DE TRANSPORTE INICIADO/i, 'Transporte iniciado'],
+];
+const frase = (s: string) => {
+  const t = (s || '').trim().toLowerCase();
+  return t ? t[0].toUpperCase() + t.slice(1) : '';
+};
+const statusJm = (s?: string) => STATUS_JM.find(([re]) => re.test(s || ''))?.[1] || frase(s || '') || 'Evento';
+const entregaJm = (s?: string) => /ENTREGA REALIZADA|DOCUMENTO ASSINADO/i.test(s || '');
+/** SAO JOSE DOS CAMPOS -> Sao Jose dos Campos (a Jamef manda sem acento) */
+const nomeProprio = (s?: string) =>
+  (s || '')
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((p, k) => (k && /^(de|da|do|das|dos|e)$/.test(p) ? p : p[0].toUpperCase() + p.slice(1)))
+    .join(' ');
+const localJm = (l?: LocalJamef) => [nomeProprio(l?.cidade), (l?.uf || '').toUpperCase()].filter(Boolean).join('/');
+/** Data da Jamef (DD/MM/AAAA ou AAAA-MM-DD...) -> AAAA-MM-DD; outra coisa = '' */
+const isoJm = (s?: string) => {
+  const t = (s || '').trim();
+  const br = /^(\d{2})\/(\d{2})\/(\d{4})/.exec(t);
+  if (br) return `${br[3]}-${br[2]}-${br[1]}`;
+  return /^\d{4}-\d{2}-\d{2}/.test(t) ? t.slice(0, 10) : '';
+};
+/** AAAA-MM-DDTHH:MM:SS -> 28/11/2026 às 08:00 */
+const quandoJm = (s?: string) => {
+  const d = fmt(s || '');
+  const h = (s || '').slice(11, 16);
+  return d ? `${d}${/^\d\d:\d\d$/.test(h) ? ` às ${h}` : ''}` : '';
+};
+const pluralJm = (n: number, um: string, varios: string) => `${n} ${n === 1 ? um : varios}`;
 /** So links http(s) viram link (o texto vem de fora) */
 const urlSegura = (u?: string) => (/^https?:\/\//i.test(u || '') ? (u as string) : '');
 /** Intervalos da atualizacao automatica (minutos; 0 = desligada), igual ao RX Pedidos (24/11/2026) */
@@ -1744,11 +1785,15 @@ export class Painel {
     };
     const aberto = () => !!this.el.camada.querySelector('.modal.jamef');
     const meu = ++this.seqJamef;
+    // atraso pela previsao da logistica: vale quando a Jamef nao manda previsao (igual ao LOGRASTRO)
+    const reg = this.regs.find((x) => x.p.pedido === pedido);
+    const env = reg?.envs.find((e) => e.nf === nf);
+    const atrasado = env ? env.et === 'env' && env.prazo === 'atrasado' : reg?.et === 'env' && reg.prazo === 'atrasado';
     abrir('<p class="jm-estado">Consultando a Jamef…</p>');
     try {
       const r = await this.api.jamef(pedido, nf, serie);
       if (meu !== this.seqJamef || !aberto()) return;
-      abrir(this.jamefHtml(r));
+      abrir(this.jamefHtml(r, atrasado));
     } catch (e) {
       if (meu !== this.seqJamef || !aberto()) return;
       abrir(`<p class="aviso jm-erro">${esc(this.api.mensagemErro(e))}</p>`);
@@ -1756,37 +1801,74 @@ export class Painel {
     (this.el.camada.querySelector('.modal.jamef footer .btn') as HTMLElement | null)?.focus();
   }
 
-  private jamefHtml(r: JamefResposta): string {
+  private jamefHtml(r: JamefResposta, atrasado: boolean): string {
     const rodape = `<p class="nota">Consultado na Jamef em ${esc(fmtHora((r.consultadoEm || '').replace(' ', 'T')) || r.consultadoEm)}${r.idCorrelacao ? ` · protocolo ${esc(r.idCorrelacao)}` : ''}</p>`;
     if (!r.encontrado || !(r.rastreamento || []).length) {
       return `<p class="aviso">A Jamef ainda não tem esta nota fiscal${r.mensagem ? `: ${esc(r.mensagem)}` : '.'} A coleta pode não ter sido registrada.</p>${rodape}`;
     }
     const aviso = r.mensagem && !/sucesso/i.test(r.mensagem) ? `<p class="muted">${esc(r.mensagem)}</p>` : '';
-    return aviso + r.rastreamento.map((x) => this.jamefItem(x)).join('') + rodape;
+    return aviso + r.rastreamento.map((x) => this.jamefItem(x, atrasado)).join('') + rodape;
   }
 
-  private jamefItem(x: RastreamentoJamef): string {
-    const cte = x.conhecimento?.numero ? `CT-e <b class="mono">${esc(nfCurta(x.conhecimento.numero))}</b>${x.conhecimento.serie ? ` série ${esc(x.conhecimento.serie)}` : ''}` : '';
-    const prev = x.frete?.previsaoEntrega ? `Previsão de entrega: <b>${esc(fmt(x.frete.previsaoEntrega) || x.frete.previsaoEntrega)}</b>` : '';
+  /** Um conhecimento da Jamef, no mesmo desenho do LOGRASTRO (04/12/2026, pedido do usuario):
+   *  resumo colorido pela situacao (entregue verde, em transporte laranja, atrasado vermelho),
+   *  dados do CT-e e os eventos do mais antigo para o mais novo */
+  private jamefItem(x: RastreamentoJamef, atrasado: boolean): string {
+    const eventos = [...(x.eventosRastreio || [])].sort((p, q) => String(p.data || '').localeCompare(String(q.data || '')));
+    // hora da entrega: a do "ENTREGA REALIZADA" (o "DOCUMENTO ASSINADO" vem minutos depois)
+    const entrega = eventos.find((ev) => /ENTREGA REALIZADA/i.test(ev.status || '')) || eventos.find((ev) => entregaJm(ev.status));
+    const ultimo = eventos[eventos.length - 1];
+    const prev = isoJm(x.frete?.previsaoEntrega);
+    const hj = iso(this.hoje);
+    const estado: JmEstado = entrega ? 'ent' : (prev ? prev < hj : atrasado) ? 'atr' : 'tra';
+
+    // resumo: o que importa, em letra grande
+    let titulo = '';
+    let sub = '';
+    if (estado === 'ent') {
+      const dEnt = (entrega?.data || '').slice(0, 10);
+      titulo = `Entregue${entrega?.data ? ` em ${quandoJm(entrega.data)}` : ''}`;
+      const n = prev && dEnt ? dias(dt(prev) as Date, dt(dEnt) as Date) : 0;
+      sub = !prev || !dEnt ? '' : n > 0 ? `${pluralJm(n, 'dia', 'dias')} depois da previsão (${fmt(prev)})` : `No prazo (previsão ${fmt(prev)})`;
+    } else if (estado === 'atr') {
+      const n = prev ? dias(dt(prev) as Date, this.hoje) : 0;
+      titulo = prev ? `Atrasado ${pluralJm(n, 'dia', 'dias')}` : 'Atrasado';
+      sub = prev ? `A previsão da Jamef era ${fmt(prev)}.` : 'Passou da previsão de entrega informada pela logística.';
+    } else {
+      const n = prev ? dias(this.hoje, dt(prev) as Date) : -1;
+      titulo = 'Em transporte';
+      sub = !prev ? 'A Jamef ainda não informou a previsão.' : n === 0 ? `Entrega prevista para hoje (${fmt(prev)}).` : `Previsão de entrega: ${fmt(prev)} (${n === 1 ? 'falta 1 dia' : `faltam ${n} dias`}).`;
+    }
+    const lugarUlt = localJm(ultimo?.localDestino || ultimo?.localOrigem);
+    const ult = ultimo && estado !== 'ent' ? `<span class="jm-ult">Último evento: <b>${esc(statusJm(ultimo.status))}</b>${lugarUlt ? ` · ${esc(lugarUlt)}` : ''}${ultimo.data ? ` · ${esc(quandoJm(ultimo.data))}` : ''}</span>` : '';
+    const resumo = `<div class="jm-status" role="status"><b class="jm-tit">${esc(titulo)}</b>${sub ? `<span class="jm-sub">${esc(sub)}</span>` : ''}${ult}</div>`;
+
+    // dados do conhecimento
     const url = urlSegura(x.frete?.urlComprovanteEntrega);
-    const comp = url ? `<a class="btn" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Comprovante de entrega</a>` : '';
-    const dest = x.destinatario?.nome ? `Destinatário: ${esc(x.destinatario.nome)}${localTxt(x.destinatario) ? ` · ${esc(localTxt(x.destinatario))}` : ''}` : '';
-    const eventos = [...(x.eventosRastreio || [])].sort((a, b) => String(b.data || '').localeCompare(String(a.data || '')));
-    const lista = eventos.length ? `<ol class="jm-trilha">${eventos.map((ev, k) => this.jamefEvento(ev, k === 0)).join('')}</ol>` : '<p class="muted">A Jamef ainda não registrou eventos.</p>';
-    return `<section class="jm-item">
-      <p>${[x.tipo ? `<span class="pill mat">${esc(x.tipo)}</span>` : '', cte, prev, dest].filter(Boolean).join('<br>')}</p>
-      ${comp ? `<p>${comp}</p>` : ''}
-      ${lista}
-    </section>`;
+    const dados = [
+      x.conhecimento?.numero ? ['CT-e', `<span class="mono">${esc(nfCurta(x.conhecimento.numero))}</span>${x.conhecimento.serie ? ` série ${esc(x.conhecimento.serie)}` : ''}`] : null,
+      ['Previsão da Jamef', prev ? fmt(prev) : esc(x.frete?.previsaoEntrega || 'não informada')],
+      x.destinatario?.nome ? ['Destinatário', `${esc(x.destinatario.nome)}${localJm(x.destinatario) ? `<br><span class="muted">${esc(localJm(x.destinatario))}</span>` : ''}`] : null,
+      url ? ['Comprovante', `<a class="btn" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Ver comprovante de entrega</a>`] : null,
+      x.tipo && !/normal/i.test(x.tipo) ? ['Tipo', `<span class="pill mat">${esc(x.tipo)}</span>`] : null,
+    ].filter(Boolean) as [string, string][];
+    const grade = `<dl class="jm-dados">${dados.map(([t, v]) => `<div><dt>${esc(t)}</dt><dd>${v}</dd></div>`).join('')}</dl>`;
+
+    // eventos, do mais antigo para o mais novo; sem entrega, o passo "Entrega" fica por ultimo, apagado
+    const passos = eventos.map((ev, k) => this.jamefEvento(ev, k === eventos.length - 1, estado));
+    if (estado !== 'ent') passos.push(`<li class="futuro"><b>Entrega</b>${prev ? ` <span class="muted">previsão ${fmt(prev)}</span>` : ''}</li>`);
+    const lista = eventos.length ? `<ol class="jm-trilha">${passos.join('')}</ol>` : '<p class="muted">A Jamef ainda não registrou eventos.</p>';
+    return `<section class="jm-item jm-res ${estado}">${resumo}${grade}${lista}</section>`;
   }
 
-  private jamefEvento(ev: EventoJamef, atual: boolean): string {
-    const de = localTxt(ev.localOrigem);
-    const para = localTxt(ev.localDestino);
+  private jamefEvento(ev: EventoJamef, ultimo: boolean, estado: JmEstado): string {
+    const de = localJm(ev.localOrigem);
+    const para = localJm(ev.localDestino);
     const local = de && para && de !== para ? `${esc(de)} → ${esc(para)}` : esc(de || para);
-    // ultimo evento = "agora", menos quando ja e a entrega (codigo 01: ENTREGA REALIZADA / DOCUMENTO ASSINADO)
-    const fim = /ENTREGA REALIZADA|DOCUMENTO ASSINADO/i.test(ev.status || '');
-    return `<li class="${atual && !fim ? 'atual' : fim ? 'fim' : ''}"><b>${esc(ev.status || 'Evento')}</b>${ev.data ? ` <span class="muted">${esc(fmtHora(ev.data))}</span>` : ''}${local ? `<br><span class="jm-local">${local}</span>` : ''}</li>`;
+    // o ultimo evento e o "agora" (ou o atraso); a entrega aparece como concluida
+    const cls = !ultimo || estado === 'ent' ? 'feito' : estado === 'atr' ? 'alerta' : 'atual';
+    const pill = !ultimo ? '' : estado === 'ent' ? ' <span class="pill noprazo">entregue</span>' : estado === 'atr' ? ' <span class="pill atrasado">atrasado</span>' : ' <span class="pill agora">agora</span>';
+    return `<li class="${cls}"><b title="${esc(ev.status || '')}">${esc(statusJm(ev.status))}</b>${ev.data ? ` <span class="muted">${esc(quandoJm(ev.data))}</span>` : ''}${pill}${local ? `<br><span class="jm-local">${local}</span>` : ''}</li>`;
   }
 
   private acaoNota(acao: AcaoNf, nota: string, serie: string, pedido: string): void {

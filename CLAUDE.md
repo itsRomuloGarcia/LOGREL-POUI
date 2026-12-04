@@ -68,7 +68,14 @@ No mesmo dia foi feito um job (`JOB/JAMEFENT.prw`) que gravava a data de entrega
 Pedido do usuário: "colocar na tela do logrel o botão de rastreio igual está na LOGRASTRO".
 - **API:** o GET `/logistica/pedidos` passou a trazer `jamef` (códigos da SA4 que são a Jamef, `TranspJamef()`) e `jamefAtivo` (`FindFunction("U_JAMEFRAS")`). A consulta usa a rota que já existia, `/logistica/rastreio/jamef`.
 - **Tela:** na barra de NFs do topo da gaveta (`barraNotas(r)`), o botão fica ao lado do **Imprimir DANFE** de cada NF cuja transportadora é a Jamef. Para saber a transportadora da NF, `nfJamef()` olha o envio da NF (`r.envs`), depois o `transportadoraNf` (`F2_TRANSP`) e por último a do pedido. Assim, no envio parcial, só a NF que saiu pela Jamef tem o botão. Funciona também fora do Protheus, porque não usa o `jsToAdvpl`.
-- **Janela** (`.modal.jamef`, por cima da gaveta; Esc fecha só a janela): CT-e, previsão, destinatário, comprovante (só http/https), eventos do mais novo para o mais antigo (o mais novo como atual; a entrega aparece como concluída), aviso da Jamef e protocolo. Uma consulta por clique.
+- **Janela** (`.modal.jamef`, por cima da gaveta; Esc fecha só a janela): resumo, CT-e, previsão, destinatário, comprovante (só http/https), eventos, aviso da Jamef e protocolo. Uma consulta por clique.
+- **04/12/2026, pedido do usuário: cores do LOGRASTRO na janela** (só a tela; a API continua a `2026-12-03d`). A janela ficou no mesmo desenho do painel "Na transportadora · Jamef" do LOGRASTRO (commit `5397542` de lá):
+  - **Resumo colorido pela situação** (`jm-status`, classe `jm-res ent|tra|atr`): **Entregue** em verde (hora do "ENTREGA REALIZADA"; no prazo ou N dias depois da previsão), **Em transporte** em laranja `#c2541f` (previsão e dias que faltam, último evento) e **Atrasado N dias** em vermelho. Atrasado = sem entrega e a previsão da Jamef já passou; sem previsão da Jamef, vale o prazo do envio da NF na tela (`env.et === 'env' && env.prazo === 'atrasado'`, calculado no `abrirJamef`).
+  - Dados em grade (`jm-dados`): CT-e, previsão da Jamef, destinatário, comprovante e o tipo (só quando não é "Normal").
+  - **Eventos do mais antigo para o mais novo** (antes era o contrário), bolinhas e linha na cor da situação; o último leva o selo "agora", "atrasado" ou "entregue"; sem entrega, o passo **Entrega** fica apagado no fim, com a previsão.
+  - Textos legíveis: `STATUS_JM` (frases no lugar dos status da Jamef; o original fica no `title`), cidades em "Sao Jose dos Campos/SP" (`localJm`), datas "28/11/2026 às 08:00" (`quandoJm`).
+  - **As funções `STATUS_JM`, `statusJm`, `localJm`, `isoJm`, `quandoJm` e o `jamefItem` são cópia do `rastreio.ts` do LOGRASTRO.** Mudou lá, mudar aqui (e vice-versa).
+  - Testado com a API falsa (`mock5` + rota `/rastreio/jamef` com os cenários entregue, em transporte, atrasado e sem previsão) e Chrome headless: 25 verificações ok (cores, títulos, ordem, selos, passo Entrega, texto escapado, Esc fecha só a janela, celular sem rolagem lateral), sem erro de JavaScript. Pacotes regerados em 04/12. **Não testado no Protheus.**
 - **Testado** com API falsa e Chrome headless: 17 verificações ok. Scripts no scratchpad, fora do Git.
 - **Na mesma versão:** a rota `/rastreio` (LOGRASTRO) passou a trazer o `obsEntrega` (`C5_ZOBS`) na lista fechada do `PedidoRastreio`. Pedido do usuário: o comentário da logística aparece para quem rastreia. As outras observações continuam fora.
 
@@ -411,6 +418,7 @@ Pedido do usuário: "colocar na tela do logrel o botão de rastreio igual está 
   - **Não compilado nem testado no Protheus.** A tela foi testada com uma API falsa (ver o LOGRASTRO).
 
 ## Pendências
+- **04/12/2026 (cores da Jamef):** subir o `logrel.app` de 04/12 (homologação e produção). A API não muda; precisa da `2026-12-03d` para o botão aparecer.
 - **03/12/2026 (botão Jamef na gaveta):** compilar o `RESTLOGREL.tlpp` `2026-12-03d`, que já inclui a `03c`, e subir o `logrel.app` e o `lograstro.app` novos. Sem a `03d`, a tela da logística só não mostra o botão.
 - **03/12/2026 (cotação Jamef):** compilar o `RESTLOGREL.tlpp` `2026-12-03c`, que já inclui a `03b`, com o `JAMEFAPI.tlpp` novo (`U_JAMEFCOT`/`U_JAMEFFIL`) e o `lograstro.app` com a aba de cotação. A tela da logística não muda.
 - **03/12/2026 (Jamef):** compilar o `RESTLOGREL.tlpp` `2026-12-03b` (a `03b` trata o 422 "Nenhum registro foi localizado" da Jamef como NF sem dados, e não como erro), que já inclui a `02b`, junto com o `JAMEFAPI.tlpp` e o `JAMEFUPD.prw` (`C:\totvs\API-JAMEF`) e o `lograstro.app` de 03/12. A tela da logística não muda. Sem o `JAMEFAPI` compilado, a rota responde 501 e o LOGRASTRO não mostra o botão.
