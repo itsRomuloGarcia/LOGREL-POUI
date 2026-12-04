@@ -10,6 +10,8 @@
 #define NM_ZLH    "HISTORICO DA LOGISTICA"
 #define TB_ZLE    "ZLE"
 #define NM_ZLE    "ENVIOS DO PEDIDO"
+#define TB_ZLV    "ZLV"
+#define NM_ZLV    "VOLUMES DOS PRODUTOS"
 
 /*/{Protheus.doc} LOGRELUPD
 Compatibilizador dos campos C5_Z* da tela de logistica (LOGREL).
@@ -39,6 +41,9 @@ Pode rodar de novo: so cria o que falta.
    Desde 25/11/2026 tambem cria a ZLE (envios parciais: um envio por NF do
    pedido depois da 1a, com datas, tipo de material, indicador e
    transportadora) e o campo ZLC_NF (NF do envio de cada cobranca).
+   Desde 04/12/2026 tambem cria a ZLV (volumes dos produtos: embalagens de
+   cada produto vendido, com medidas, peso e unidades por volume, para a
+   cotacao de frete calcular a carga).
 Texto do arquivo vai em Base64 (Encode64) para nao estragar os campos
 codificados do SX3 na troca de codificacao.
 Rodar pelo menu, com a empresa aberta, FORA DO EXPEDIENTE (o X31UpdTable
@@ -63,7 +68,8 @@ User Function LOGRELUPD()
       "e, confirmado, cria so os campos que faltam e altera a SC5 no banco. " + ;
       "Fora do expediente." + CRLF + CRLF + ;
       "TABELAS: cria ou completa a " + TB_ZLC + " (custos de frete), a " + TB_ZLH + ;
-      " (historico da logistica) e a " + TB_ZLE + " (envios parciais) e copia os CTEs da SC5 para a " + TB_ZLC + ".", ;
+      " (historico da logistica), a " + TB_ZLE + " (envios parciais) e a " + TB_ZLV + ;
+      " (volumes dos produtos) e copia os CTEs da SC5 para a " + TB_ZLC + ".", ;
       {"Exportar", "Importar", "Tabelas", "Cancelar"}, 3)
    If nOpc == 1
       Exporta()
@@ -502,8 +508,8 @@ Static Function Tabelas()
    Local cLog  := ""
    Local lNovo := .F.
 
-   If !MsgYesNo("Cria ou completa as tabelas " + TB_ZLC + " (" + NM_ZLC + "), " + TB_ZLH + " (" + NM_ZLH + ") e " + ;
-         TB_ZLE + " (" + NM_ZLE + ") " + ;
+   If !MsgYesNo("Cria ou completa as tabelas " + TB_ZLC + " (" + NM_ZLC + "), " + TB_ZLH + " (" + NM_ZLH + "), " + ;
+         TB_ZLE + " (" + NM_ZLE + ") e " + TB_ZLV + " (" + NM_ZLV + ") " + ;
          "na empresa " + cEmpAnt + "." + CRLF + CRLF + ;
          "Mexe no dicionario (SX2, SX3, SIX) e cria as tabelas no banco. Depois oferece a carga " + ;
          "inicial dos CTEs da SC5. Primeiro na homologacao." + CRLF + CRLF + "Continuar?", UP_TIT)
@@ -511,7 +517,8 @@ Static Function Tabelas()
    EndIf
    FWMsgRun(, {|| cLog := CriaTab(TB_ZLC, NM_ZLC, "FREIGHT COSTS BY ORDER", CamposZLC(), IndicesZLC(), @lNovo) + CRLF + ;
       CriaTab(TB_ZLH, NM_ZLH, "LOGISTICS HISTORY", CamposZLH(), IndicesZLH(), @lNovo) + CRLF + ;
-      CriaTab(TB_ZLE, NM_ZLE, "ORDER SHIPMENTS", CamposZLE(), IndicesZLE(), @lNovo) }, UP_TIT, "Atualizando o dicionario...")
+      CriaTab(TB_ZLE, NM_ZLE, "ORDER SHIPMENTS", CamposZLE(), IndicesZLE(), @lNovo) + CRLF + ;
+      CriaTab(TB_ZLV, NM_ZLV, "PRODUCT PACKAGES", CamposZLV(), IndicesZLV(), @lNovo) }, UP_TIT, "Atualizando o dicionario...")
    If "PARADO" $ cLog .or. "ERRO" $ cLog
       Aviso(UP_TIT + " - tabelas", cLog, {"Ok"}, 3)
       Return
@@ -606,6 +613,37 @@ Return aC
 Static Function IndicesZLE()
 Return { ;
    {"1", "ZLE_FILIAL+ZLE_PEDIDO+ZLE_NF+ZLE_SERIE", "Pedido+NF+Serie"}}
+
+// ZLV (04/12/2026): volumes (embalagens) de cada produto vendido, um por
+// linha: alguns modelos saem com a base em outro volume; itens pequenos vao
+// varios por caixa (unidades por volume). Medidas em cm, peso bruto em kg.
+Static Function CamposZLV()
+   Local aC   := {}
+   Local nEsp := 10
+   DbSelectArea("SX3")
+   SX3->(DbSetOrder(2))
+   If SX3->(DbSeek(PadR("C5_ESPECI1", Len(SX3->X3_CAMPO))))
+      nEsp := Max(SX3->X3_TAMANHO, 10)
+   EndIf
+   aAdd(aC, {"ZLV_FILIAL", "C", 0, 0, "Filial", "Filial do sistema", "", "", "N", "C2_FILIAL"})
+   aAdd(aC, {"ZLV_PRODUT", "C", TamSX3("B1_COD")[1], 0, "Produto", "Codigo do produto", "@!", "", "S", "C2_OBS"})
+   aAdd(aC, {"ZLV_SEQ", "C", 2, 0, "Volume", "Sequencia do volume", "@!", "", "S", "C2_OBS"})
+   aAdd(aC, {"ZLV_DESCRI", "C", 40, 0, "Descricao", "Descricao do volume", "", "", "S", "C2_OBS"})
+   aAdd(aC, {"ZLV_ALTURA", "N", 7, 1, "Altura cm", "Altura do volume (cm)", "@E 99,999.9", "", "S", "C6_QTDLIB"})
+   aAdd(aC, {"ZLV_LARGUR", "N", 7, 1, "Largura cm", "Largura do volume (cm)", "@E 99,999.9", "", "S", "C6_QTDLIB"})
+   aAdd(aC, {"ZLV_COMPRI", "N", 7, 1, "Compr. cm", "Comprimento do volume (cm)", "@E 99,999.9", "", "S", "C6_QTDLIB"})
+   aAdd(aC, {"ZLV_PESO", "N", 10, 3, "Peso kg", "Peso bruto do volume (kg)", "@E 99,999.999", "", "S", "C6_QTDLIB"})
+   aAdd(aC, {"ZLV_UNIDAD", "N", 5, 0, "Unid/Volume", "Unidades do produto/volume", "@E 99999", "", "S", "C6_QTDLIB"})
+   aAdd(aC, {"ZLV_ESPECI", "C", nEsp, 0, "Especie", "Especie do volume", "@!", "", "S", "C2_OBS"})
+   aAdd(aC, {"ZLV_CODUSR", "C", 6, 0, "Cod. Usuar.", "Codigo do usuario", "@!", "", "N", "C2_OBS"})
+   aAdd(aC, {"ZLV_USUARI", "C", 25, 0, "Usuario", "Ultimo usuario", "", "", "N", "C2_OBS"})
+   aAdd(aC, {"ZLV_DTALT", "D", 8, 0, "Dt. Alter.", "Data da ultima alteracao", "", "", "N", "C2_DATRF"})
+   aAdd(aC, {"ZLV_HRALT", "C", 8, 0, "Hr. Alter.", "Hora da ultima alteracao", "99:99:99", "", "N", "C2_OBS"})
+Return aC
+
+Static Function IndicesZLV()
+Return { ;
+   {"1", "ZLV_FILIAL+ZLV_PRODUT+ZLV_SEQ", "Produto+Volume"}}
 
 Static Function IndicesZLH()
 Return { ;

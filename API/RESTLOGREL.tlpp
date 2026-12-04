@@ -209,6 +209,25 @@
 //   Na mesma versao o GET /logistica/rastreio passou a trazer "obsEntrega"
 //   (C5_ZOBS) em cada pedido: o comentario da logistica aparece no rastreio.
 //
+// PRODUTOS E EMBALAGENS (2026-12-04b, pedido do usuario em 04/12/2026):
+//   cadastro das embalagens dos produtos vendidos para a cotacao calcular
+//   volumes, metragem cubica e peso. Tabela nova ZLV (U_LOGRELUPD, Tabelas):
+//   uma linha por volume do produto (alguns modelos saem com a base em outro
+//   volume), com altura/largura/comprimento (cm), peso bruto (kg), unidades
+//   do produto por volume e especie. Mantido so pela logistica (aba Produtos
+//   do LOGREL).
+//   GET  /logistica/produtos?meses=12  produtos vendidos no periodo (SC6 sem
+//        x923) + os ja cadastrados, com B1_PESO/B1_PESBRU, os volumes da ZLV
+//        e a sugestao do historico (LG_PROD_HIST meses): pedidos com UM
+//        produto so e peso bruto lancado -> mediana do peso bruto, do peso
+//        liquido e dos volumes por unidade, e a especie mais usada.
+//   POST /logistica/produtos  {produto, volumes:[...]}: a lista substitui a
+//        anterior (vazia apaga). Carimbo de usuario/data na propria ZLV.
+//   Na mesma versao o GET /logistica/cotacao/pedido traz "itens" (produto,
+//        descricao e quantidade, sem residuo e sem x923) para a cotacao
+//        calcular a carga pelo cadastro.
+//   As duas rotas novas respondem 4xx de verdade (padrao Exit, sem Break).
+//
 // PREVISAO DE ENTREGA (2026-12-04a, pedido do usuario em 04/12/2026): aba
 //   "Previsao de entrega" do LOGRASTRO. O usuario informa o CEP ou a
 //   cidade/UF do destino e ve quanto tempo o transporte leva ate la. NAO e
@@ -240,7 +259,7 @@
 
 Namespace Videosoft.Logistica.Pedidos
 
-#define LG_VERSAO     "2026-12-04a"
+#define LG_VERSAO     "2026-12-04b"
 // Combos da finalizacao sem entrega (gravados na ZLH, nao no SX3)
 #define FIN_MOTIVOS   "E=Extravio;P=Enviado em outro pedido;O=Outro motivo"
 #define FIN_REEMB     "P=Pendente;S=Reembolsado;N=Sem reembolso"
@@ -268,6 +287,11 @@ Namespace Videosoft.Logistica.Pedidos
 #define LG_PREV_PESO  10
 #define LG_PREV_VALOR 1000
 #define LG_PREV_M3    0.05
+// Produtos e embalagens (2026-12-04b): meses de vendas da lista, meses do
+// historico de peso e maximo de volumes por produto
+#define LG_PROD_MESES 12
+#define LG_PROD_HIST  24
+#define LG_PROD_VOLS  9
 #define LG_UFS        "AC|AL|AM|AP|BA|CE|DF|ES|GO|MA|MG|MS|MT|PA|PB|PE|PI|PR|RJ|RN|RO|RR|RS|SC|SE|SP|TO"
 
 /*/{Protheus.doc} getVsLogPedidos
@@ -1339,6 +1363,9 @@ Static Function CotPedido()
    Local aIgnora     := {}
    Local nValor      := 0
    Local nI          := 0
+   Local nPos        := 0
+   Local aItens      := {}
+   Local aItensJ     := {}
 
    oRest:setKeyHeaderResponse("Content-Type", "application/json; charset=UTF-8")
    oRest:setKeyHeaderResponse("Access-Control-Allow-Origin", "*")
@@ -1375,9 +1402,23 @@ Static Function CotPedido()
             jIt := jP["itens"][nI]
             If !jIt["residuo"] .and. !(Right(SStr(jIt["cfop"]), 3) == "923")
                nValor += NNum(jIt["valor"])
+               // itens por produto para a carga pelo cadastro de embalagens (2026-12-04b)
+               nPos := aScan(aItens, {|x| x[1] == SStr(jIt["produto"])})
+               If nPos == 0
+                  aAdd(aItens, {SStr(jIt["produto"]), jIt["descricao"], 0})
+                  nPos := Len(aItens)
+               EndIf
+               aItens[nPos][3] += NNum(jIt["quantidade"])
             EndIf
          Next nI
       EndIf
+      For nI := 1 to Len(aItens)
+         jIt := JsonObject():New()
+         jIt["produto"]    := aItens[nI][1]
+         jIt["descricao"]  := aItens[nI][2]
+         jIt["quantidade"] := aItens[nI][3]
+         aAdd(aItensJ, jIt)
+      Next nI
       jResp["versao"]         := LG_VERSAO
       jResp["pedido"]         := jP["pedido"]
       jResp["nome"]           := jP["nome"]
@@ -1392,6 +1433,7 @@ Static Function CotPedido()
       jResp["valorItens"]     := Round(nValor, 2)
       jResp["tipoFrete"]      := jP["tipoFrete"]
       jResp["transportadora"] := jP["transportadoraNome"]
+      jResp["itens"]          := aItensJ
       jRet := oRest:setStatusResponse(200, jResp:ToJson())
       lRespondido := .T.
 
@@ -1592,6 +1634,531 @@ Static Function CotJamef()
 
    ErrorBlock(bErrOld)
    If !lRespondido
+      jRet := BuildErro(500, "ERRO_INTERNO", "Erro inesperado.")
+   EndIf
+Return jRet
+
+// ----------------------------------------------------------------------------
+// Produtos e embalagens (2026-12-04b): cadastro de volumes por produto (ZLV)
+// Rotas no padrao "Exit": a recusa sai do Do While de uma volta e e respondida
+// depois do End Sequence (Break sem objeto nao chega ao Recover no REST do
+// TOTVS Cloud e o 4xx virava 500; ver o MONITOR 0.3.3).
+// ----------------------------------------------------------------------------
+
+/*/{Protheus.doc} getVsLogProdutos
+Produtos vendidos nos ultimos meses (SC6, sem x923) e os ja cadastrados na
+ZLV, com os volumes cadastrados, o peso do SB1 e a sugestao do historico
+(pedidos de um produto so com peso lancado).
+@type function
+@author Romulo Garcia
+@since 04/12/2026
+@queryparam meses, Numeric, meses de vendas (1 a 36, padrao 12)
+/*/
+@Get("/api/v1/vs-financial-data/logistica/produtos")
+User Function getVsLogProdutos() as Logical
+Return ProdLista()
+
+/*/{Protheus.doc} postVsLogProduto
+Grava os volumes de um produto na ZLV: a lista enviada substitui a anterior
+(lista vazia apaga o cadastro do produto).
+@type function
+@author Romulo Garcia
+@since 04/12/2026
+@body {"produto": "27PA0010", "volumes": [{"descricao": "Caixa do totem", "altura": 190, "largura": 60, "comprimento": 45, "peso": 48.5, "unidades": 1, "especie": "CAIXA"}]}
+/*/
+@Post("/api/v1/vs-financial-data/logistica/produtos")
+User Function postVsLogProduto() as Logical
+Return ProdGrava()
+
+Static Function ProdLista()
+   Local jQuery   := Nil
+   Local jResp    := JsonObject():New()
+   Local jRet     := Nil
+   Local jP       := Nil
+   Local jH       := Nil
+   Local bErrOld  := ErrorBlock({|oE| Break(oE) })
+   Local oErrCap  := Nil
+   Local cEtapa   := "00-inicio"
+   Local aErr     := Nil
+   Local lOk      := .F.
+   Local nMeses   := LG_PROD_MESES
+   Local lZlv     := .F.
+   Local aProd    := {}
+   Local aVol     := {}
+   Local aHist    := {}
+   Local aLista   := {}
+   Local nI       := 0
+   Local nPos     := 0
+
+   oRest:setKeyHeaderResponse("Content-Type", "application/json; charset=UTF-8")
+   oRest:setKeyHeaderResponse("Access-Control-Allow-Origin", "*")
+
+   Begin Sequence
+      Do While .T.
+         jQuery := oRest:getQueryRequest()
+         If ValType(jQuery) != "J" .and. ValType(jQuery) != "O"
+            jQuery := JsonObject():New()
+         EndIf
+         cEtapa := "01-parametros"
+         If !Empty(SStr(jQuery["meses"]))
+            nMeses := Int(Val(SStr(jQuery["meses"])))
+         EndIf
+         If nMeses < 1 .or. nMeses > 36
+            aErr := {400, "MESES", "meses: informe de 1 a 36."}
+            Exit
+         EndIf
+
+         cEtapa := "02-vendidos"
+         aProd := ProdVendidos(Date() - Int(nMeses * 30.44))
+
+         cEtapa := "03-cadastro"
+         lZlv := TemTab("ZLV")
+         If lZlv
+            aVol := ProdVolumes(@aProd)
+         EndIf
+
+         cEtapa := "04-historico"
+         aHist := ProdHistorico(Date() - Int(LG_PROD_HIST * 30.44))
+
+         cEtapa := "05-resposta"
+         For nI := 1 to Len(aProd)
+            jP := JsonObject():New()
+            jP["produto"]     := TxtOut(aProd[nI][1])
+            jP["descricao"]   := TxtOut(aProd[nI][2])
+            jP["tipo"]        := AllTrim(SStr(aProd[nI][3]))
+            jP["um"]          := AllTrim(SStr(aProd[nI][4]))
+            jP["pesoLiquido"] := NNum(aProd[nI][5])
+            jP["pesoBruto"]   := NNum(aProd[nI][6])
+            jP["quantidade"]  := NNum(aProd[nI][7])
+            jP["pedidos"]     := NNum(aProd[nI][8])
+            jP["ultimaVenda"] := IsoOut(aProd[nI][9])
+            jP["volumes"]     := {}
+            jP["alteradoPor"] := ""
+            jP["alteradoEm"]  := ""
+            nPos := aScan(aVol, {|x| x[1] == aProd[nI][1]})
+            If nPos > 0
+               jP["volumes"]     := aVol[nPos][2]
+               jP["alteradoPor"] := aVol[nPos][3]
+               jP["alteradoEm"]  := aVol[nPos][4]
+            EndIf
+            jP["historico"] := Nil
+            nPos := aScan(aHist, {|x| x[1] == aProd[nI][1]})
+            If nPos > 0
+               jH := JsonObject():New()
+               jH["pedidos"]         := Len(aHist[nPos][2])
+               jH["pesoBrutoUnid"]   := Round(Mediana(aHist[nPos][2]), 3)
+               jH["pesoLiquidoUnid"] := Round(Mediana(aHist[nPos][3]), 3)
+               jH["volumesUnid"]     := Round(Mediana(aHist[nPos][4]), 2)
+               jH["pedidosVolume"]   := Len(aHist[nPos][4])
+               jH["especie"]         := TxtOut(Moda(aHist[nPos][5]))
+               jP["historico"] := jH
+            EndIf
+            aAdd(aLista, jP)
+         Next nI
+         jResp["versao"]        := LG_VERSAO
+         jResp["temCadastro"]   := lZlv
+         jResp["mesesVendas"]   := nMeses
+         jResp["mesesHistorico"] := LG_PROD_HIST
+         jResp["produtos"]      := aLista
+         jRet := oRest:setStatusResponse(200, jResp:ToJson())
+         lOk := .T.
+         Exit
+      EndDo
+
+   Recover Using oErrCap
+      oRest:setKeyHeaderResponse("X-Erro-Etapa", cEtapa)
+      aErr := {500, "ERRO_INTERNO", "etapa=[" + cEtapa + "] " + TxtErro(oErrCap)}
+   End Sequence
+
+   ErrorBlock(bErrOld)
+   If aErr != Nil
+      jRet := BuildErro(aErr[1], aErr[2], aErr[3])
+   ElseIf !lOk
+      jRet := BuildErro(500, "ERRO_INTERNO", "Erro inesperado.")
+   EndIf
+Return jRet
+
+// {{cod, descricao, tipo, um, pesoLiq, pesoBruto, qtd, pedidos, ultimaVenda}}:
+// produtos dos itens de pedido emitidos desde dDe (sem remessa x923)
+Static Function ProdVendidos(dDe)
+   Local aRet   := {}
+   Local cExB1  := ColunasDe("SB1")
+   Local cPL    := IIf("|B1_PESO|" $ cExB1, "MAX(NVL(SB1.B1_PESO, 0))", "0")
+   Local cPB    := IIf("|B1_PESBRU|" $ cExB1, "MAX(NVL(SB1.B1_PESBRU, 0))", "0")
+   Local cQuery := ""
+   Local cAl    := ""
+   Local oStmt  := Nil
+
+   cQuery := "SELECT SC6.C6_PRODUTO AS PROD, SUM(SC6.C6_QTDVEN) AS QTD, COUNT(DISTINCT SC6.C6_NUM) AS PEDS, " + ;
+      "MAX(SC5.C5_EMISSAO) AS ULT, MAX(NVL(SB1.B1_DESC, ' ')) AS DESCR, MAX(NVL(SB1.B1_TIPO, ' ')) AS TIPO, " + ;
+      "MAX(NVL(SB1.B1_UM, ' ')) AS UM, " + cPL + " AS PL, " + cPB + " AS PB " + ;
+      "FROM " + RetSqlName("SC6") + " SC6 " + ;
+      "INNER JOIN " + RetSqlName("SC5") + " SC5 ON SC5.C5_FILIAL = SC6.C6_FILIAL AND SC5.C5_NUM = SC6.C6_NUM AND SC5.D_E_L_E_T_ = ' ' " + ;
+      "LEFT JOIN " + RetSqlName("SB1") + " SB1 ON SB1.B1_FILIAL = ? AND SB1.B1_COD = SC6.C6_PRODUTO AND SB1.D_E_L_E_T_ = ' ' " + ;
+      "WHERE SC6.C6_FILIAL = ? AND SC6.D_E_L_E_T_ = ' ' AND SC5.C5_EMISSAO >= ? " + ;
+      "AND SUBSTR(SC6.C6_CF, 2, 3) <> '923' " + ;
+      "GROUP BY SC6.C6_PRODUTO"
+   oStmt := FWExecStatement():New(cQuery)
+   oStmt:SetString(1, FWxFilial("SB1"))
+   oStmt:SetString(2, FWxFilial("SC6"))
+   oStmt:SetString(3, DToS(dDe))
+   cAl := oStmt:OpenAlias(GetNextAlias())
+   If !Empty(cAl) .and. Select(cAl) > 0
+      Do While !(cAl)->(Eof())
+         aAdd(aRet, {AllTrim((cAl)->PROD), AllTrim(SStr((cAl)->DESCR)), (cAl)->TIPO, (cAl)->UM, NNum((cAl)->PL), NNum((cAl)->PB), ;
+            NNum((cAl)->QTD), NNum((cAl)->PEDS), (cAl)->ULT})
+         (cAl)->(DbSkip())
+      EndDo
+      (cAl)->(DbCloseArea())
+   EndIf
+   oStmt:Destroy()
+Return aRet
+
+// {{cod, aVolumes (json), usuario, "AAAA-MM-DD HH:MM"}} da ZLV. Produto
+// cadastrado que nao foi vendido no periodo entra em aProd (com o SB1)
+Static Function ProdVolumes(aProd)
+   Local aRet   := {}
+   Local aFalta := {}
+   Local cQuery := ""
+   Local cAl    := ""
+   Local oStmt  := Nil
+   Local jV     := Nil
+   Local cCod   := ""
+   Local nPos   := 0
+   Local nI     := 0
+   Local cExB1  := ""
+   Local cIn    := ""
+   Local cUlt   := ""
+
+   cQuery := "SELECT ZLV_PRODUT, ZLV_SEQ, ZLV_DESCRI, ZLV_ALTURA, ZLV_LARGUR, ZLV_COMPRI, ZLV_PESO, ZLV_UNIDAD, " + ;
+      "ZLV_ESPECI, ZLV_USUARI, ZLV_DTALT, ZLV_HRALT FROM " + RetSqlName("ZLV") + ;
+      " WHERE ZLV_FILIAL = ? AND D_E_L_E_T_ = ' ' ORDER BY ZLV_PRODUT, ZLV_SEQ"
+   oStmt := FWExecStatement():New(cQuery)
+   oStmt:SetString(1, FWxFilial("ZLV"))
+   cAl := oStmt:OpenAlias(GetNextAlias())
+   If !Empty(cAl) .and. Select(cAl) > 0
+      Do While !(cAl)->(Eof())
+         cCod := AllTrim((cAl)->ZLV_PRODUT)
+         nPos := aScan(aRet, {|x| x[1] == cCod})
+         If nPos == 0
+            aAdd(aRet, {cCod, {}, "", ""})
+            nPos := Len(aRet)
+         EndIf
+         jV := JsonObject():New()
+         jV["seq"]         := AllTrim((cAl)->ZLV_SEQ)
+         jV["descricao"]   := TxtOut((cAl)->ZLV_DESCRI)
+         jV["altura"]      := NNum((cAl)->ZLV_ALTURA)
+         jV["largura"]     := NNum((cAl)->ZLV_LARGUR)
+         jV["comprimento"] := NNum((cAl)->ZLV_COMPRI)
+         jV["peso"]        := NNum((cAl)->ZLV_PESO)
+         jV["unidades"]    := NNum((cAl)->ZLV_UNIDAD)
+         jV["especie"]     := TxtOut((cAl)->ZLV_ESPECI)
+         aAdd(aRet[nPos][2], jV)
+         // ultima alteracao do produto (todas as linhas sao gravadas juntas)
+         cUlt := IsoOut((cAl)->ZLV_DTALT) + " " + Left(AllTrim(SStr((cAl)->ZLV_HRALT)), 5)
+         If cUlt > aRet[nPos][4]
+            aRet[nPos][4] := cUlt
+            aRet[nPos][3] := TxtOut((cAl)->ZLV_USUARI)
+         EndIf
+         (cAl)->(DbSkip())
+      EndDo
+      (cAl)->(DbCloseArea())
+   EndIf
+   oStmt:Destroy()
+
+   For nI := 1 to Len(aRet)
+      If aScan(aProd, {|x| x[1] == aRet[nI][1]}) == 0
+         aAdd(aFalta, aRet[nI][1])
+      EndIf
+   Next nI
+   If Len(aFalta) > 0 .and. Len(aFalta) <= 900
+      cExB1 := ColunasDe("SB1")
+      For nI := 1 to Len(aFalta)
+         cIn += IIf(nI > 1, ",", "") + "?"
+      Next nI
+      cQuery := "SELECT B1_COD, B1_DESC, B1_TIPO, B1_UM, " + ;
+         IIf("|B1_PESO|" $ cExB1, "B1_PESO", "0") + " AS PL, " + IIf("|B1_PESBRU|" $ cExB1, "B1_PESBRU", "0") + " AS PB " + ;
+         "FROM " + RetSqlName("SB1") + " WHERE B1_FILIAL = ? AND D_E_L_E_T_ = ' ' AND B1_COD IN (" + cIn + ")"
+      oStmt := FWExecStatement():New(cQuery)
+      oStmt:SetString(1, FWxFilial("SB1"))
+      For nI := 1 to Len(aFalta)
+         oStmt:SetString(1 + nI, PadR(aFalta[nI], TamSX3("B1_COD")[1]))
+      Next nI
+      cAl := oStmt:OpenAlias(GetNextAlias())
+      If !Empty(cAl) .and. Select(cAl) > 0
+         Do While !(cAl)->(Eof())
+            aAdd(aProd, {AllTrim((cAl)->B1_COD), AllTrim(SStr((cAl)->B1_DESC)), (cAl)->B1_TIPO, (cAl)->B1_UM, NNum((cAl)->PL), NNum((cAl)->PB), 0, 0, ""})
+            (cAl)->(DbSkip())
+         EndDo
+         (cAl)->(DbCloseArea())
+      EndIf
+      oStmt:Destroy()
+   EndIf
+Return aRet
+
+// {{cod, aPesoBrutoUnid, aPesoLiqUnid, aVolumesUnid, aEspecies}} dos pedidos
+// emitidos desde dDe com UM produto so (fora residuo e x923) e peso bruto
+// lancado: peso e volumes do pedido divididos pela quantidade vendida
+Static Function ProdHistorico(dDe)
+   Local aRet   := {}
+   Local cEx    := ColunasDe("SC5")
+   Local cQuery := ""
+   Local cAl    := ""
+   Local oStmt  := Nil
+   Local cCod   := ""
+   Local nQtd   := 0
+   Local nPos   := 0
+
+   If !("|C5_PBRUTO|" $ cEx)
+      Return aRet
+   EndIf
+   cQuery := "SELECT MAX(SC6.C6_PRODUTO) AS PROD, SUM(SC6.C6_QTDVEN) AS QTD, MAX(SC5.C5_PBRUTO) AS PB, " + ;
+      IIf("|C5_PESOL|" $ cEx, "MAX(SC5.C5_PESOL)", "0") + " AS PL, " + ;
+      IIf("|C5_VOLUME1|" $ cEx, "MAX(SC5.C5_VOLUME1)", "0") + " AS VOL, " + ;
+      IIf("|C5_ESPECI1|" $ cEx, "MAX(SC5.C5_ESPECI1)", "' '") + " AS ESP " + ;
+      "FROM " + RetSqlName("SC5") + " SC5 " + ;
+      "INNER JOIN " + RetSqlName("SC6") + " SC6 ON SC6.C6_FILIAL = SC5.C5_FILIAL AND SC6.C6_NUM = SC5.C5_NUM AND SC6.D_E_L_E_T_ = ' ' " + ;
+      "AND SC6.C6_BLQ <> 'R' AND SUBSTR(SC6.C6_CF, 2, 3) <> '923' " + ;
+      "WHERE SC5.C5_FILIAL = ? AND SC5.D_E_L_E_T_ = ' ' AND SC5.C5_EMISSAO >= ? AND SC5.C5_PBRUTO > 0 " + ;
+      "GROUP BY SC5.C5_NUM HAVING COUNT(DISTINCT SC6.C6_PRODUTO) = 1"
+   oStmt := FWExecStatement():New(cQuery)
+   oStmt:SetString(1, FWxFilial("SC5"))
+   oStmt:SetString(2, DToS(dDe))
+   cAl := oStmt:OpenAlias(GetNextAlias())
+   If !Empty(cAl) .and. Select(cAl) > 0
+      Do While !(cAl)->(Eof())
+         nQtd := NNum((cAl)->QTD)
+         If nQtd > 0
+            cCod := AllTrim((cAl)->PROD)
+            nPos := aScan(aRet, {|x| x[1] == cCod})
+            If nPos == 0
+               aAdd(aRet, {cCod, {}, {}, {}, {}})
+               nPos := Len(aRet)
+            EndIf
+            aAdd(aRet[nPos][2], NNum((cAl)->PB) / nQtd)
+            If NNum((cAl)->PL) > 0
+               aAdd(aRet[nPos][3], NNum((cAl)->PL) / nQtd)
+            EndIf
+            If NNum((cAl)->VOL) > 0
+               aAdd(aRet[nPos][4], NNum((cAl)->VOL) / nQtd)
+            EndIf
+            If !Empty(SStr((cAl)->ESP))
+               aAdd(aRet[nPos][5], Upper(AllTrim(SStr((cAl)->ESP))))
+            EndIf
+         EndIf
+         (cAl)->(DbSkip())
+      EndDo
+      (cAl)->(DbCloseArea())
+   EndIf
+   oStmt:Destroy()
+Return aRet
+
+Static Function Mediana(aNum)
+   Local aS := {}
+   Local nM := 0
+   If Len(aNum) == 0
+      Return 0
+   EndIf
+   aS := aClone(aNum)
+   aSort(aS)
+   nM := Int(Len(aS) / 2)
+   If Len(aS) % 2 == 1
+      Return aS[nM + 1]
+   EndIf
+Return (aS[nM] + aS[nM + 1]) / 2
+
+// valor que mais aparece ("" sem nenhum)
+Static Function Moda(aTxt)
+   Local aCnt := {}
+   Local nI   := 0
+   Local nPos := 0
+   Local nMax := 0
+   Local cRet := ""
+   For nI := 1 to Len(aTxt)
+      nPos := aScan(aCnt, {|x| x[1] == aTxt[nI]})
+      If nPos == 0
+         aAdd(aCnt, {aTxt[nI], 0})
+         nPos := Len(aCnt)
+      EndIf
+      aCnt[nPos][2]++
+   Next nI
+   For nI := 1 to Len(aCnt)
+      If aCnt[nI][2] > nMax
+         nMax := aCnt[nI][2]
+         cRet := aCnt[nI][1]
+      EndIf
+   Next nI
+Return cRet
+
+Static Function ProdGrava()
+   Local jBody    := JsonObject():New()
+   Local jResp    := JsonObject():New()
+   Local jRet     := Nil
+   Local jV       := Nil
+   Local xErrJson := Nil
+   Local bErrOld  := ErrorBlock({|oE| Break(oE) })
+   Local oErrCap  := Nil
+   Local cEtapa   := "00-inicio"
+   Local aErr     := Nil
+   Local lOk      := .F.
+   Local cCod     := ""
+   Local cChave   := ""
+   Local aVols    := {}
+   Local aIn      := {}
+   Local aOut     := {}
+   Local aU       := {}
+   Local nI       := 0
+   Local nTamEsp  := 0
+   Local nTamDes  := 0
+   Local cDesc    := ""
+   Local cEsp     := ""
+   Local nAlt     := 0
+   Local nLar     := 0
+   Local nCom     := 0
+   Local nPeso    := 0
+   Local nUni     := 0
+
+   oRest:setKeyHeaderResponse("Content-Type", "application/json; charset=UTF-8")
+   oRest:setKeyHeaderResponse("Access-Control-Allow-Origin", "*")
+
+   Begin Sequence
+      Do While .T.
+         cEtapa := "01-parametros"
+         xErrJson := jBody:FromJson(SStr(oRest:getBodyRequest()))
+         If ValType(xErrJson) == "C"
+            aErr := {400, "JSON_INVALIDO", "Corpo da requisicao nao e um JSON valido."}
+            Exit
+         EndIf
+         cCod := Upper(AllTrim(TxtIn(jBody["produto"])))
+         If Empty(cCod) .or. Len(cCod) > TamSX3("B1_COD")[1]
+            aErr := {400, "PRODUTO", "Informe o codigo do produto."}
+            Exit
+         EndIf
+         If ValType(jBody["volumes"]) != "A"
+            aErr := {400, "VOLUMES", "Informe a lista de volumes (pode ser vazia para apagar o cadastro)."}
+            Exit
+         EndIf
+         aIn := jBody["volumes"]
+         If Len(aIn) > LG_PROD_VOLS
+            aErr := {400, "VOLUMES", "No maximo " + cValToChar(LG_PROD_VOLS) + " volumes por produto."}
+            Exit
+         EndIf
+
+         cEtapa := "02-tabela"
+         If !TemTab("ZLV")
+            aErr := {409, "SEM_TABELA_PRODUTOS", "Tabela de volumes dos produtos (ZLV) nao criada neste ambiente: rodar o U_LOGRELUPD, opcao Tabelas."}
+            Exit
+         EndIf
+         DbSelectArea("SB1")
+         SB1->(DbSetOrder(1))
+         If !SB1->(DbSeek(FWxFilial("SB1") + PadR(cCod, TamSX3("B1_COD")[1])))
+            aErr := {404, "PRODUTO_NAO_ENCONTRADO", "Produto " + cCod + " nao cadastrado (SB1)."}
+            Exit
+         EndIf
+
+         cEtapa := "03-volumes"
+         DbSelectArea("ZLV")
+         nTamEsp := Len(ZLV->ZLV_ESPECI)
+         nTamDes := Len(ZLV->ZLV_DESCRI)
+         For nI := 1 to Len(aIn)
+            jV := aIn[nI]
+            If ValType(jV) != "J" .and. ValType(jV) != "O"
+               aErr := {400, "VOLUMES", "Volume " + cValToChar(nI) + " invalido."}
+               Exit
+            EndIf
+            cDesc := AllTrim(TxtIn(jV["descricao"]))
+            cEsp  := Upper(AllTrim(TxtIn(jV["especie"])))
+            nAlt  := Round(NNum(jV["altura"]), 1)
+            nLar  := Round(NNum(jV["largura"]), 1)
+            nCom  := Round(NNum(jV["comprimento"]), 1)
+            nPeso := Round(NNum(jV["peso"]), 3)
+            nUni  := NNum(jV["unidades"])
+            If Empty(cDesc)
+               cDesc := "Volume " + cValToChar(nI)
+            EndIf
+            If Len(cDesc) > nTamDes .or. Len(cEsp) > nTamEsp
+               aErr := {400, "TEXTO_GRANDE", "Volume " + cValToChar(nI) + ": descricao ate " + cValToChar(nTamDes) + " e especie ate " + cValToChar(nTamEsp) + " caracteres."}
+               Exit
+            EndIf
+            If nAlt <= 0 .or. nLar <= 0 .or. nCom <= 0 .or. nAlt > 9999 .or. nLar > 9999 .or. nCom > 9999
+               aErr := {400, "MEDIDAS", "Volume " + cValToChar(nI) + ": altura, largura e comprimento em cm, maiores que zero."}
+               Exit
+            EndIf
+            If nPeso <= 0 .or. nPeso > 99999
+               aErr := {400, "PESO", "Volume " + cValToChar(nI) + ": peso bruto em kg, maior que zero."}
+               Exit
+            EndIf
+            If nUni < 1 .or. nUni > 9999 .or. nUni != Int(nUni)
+               aErr := {400, "UNIDADES", "Volume " + cValToChar(nI) + ": unidades do produto por volume, numero inteiro de 1 a 9999."}
+               Exit
+            EndIf
+            aAdd(aVols, {StrZero(nI, 2), cDesc, nAlt, nLar, nCom, nPeso, nUni, cEsp})
+         Next nI
+         If aErr != Nil
+            Exit
+         EndIf
+
+         cEtapa := "04-grava"
+         aU := UsrInfo()
+         cChave := FWxFilial("ZLV") + PadR(cCod, Len(ZLV->ZLV_PRODUT))
+         ZLV->(DbSetOrder(1))
+         ZLV->(DbSeek(cChave))
+         Do While !ZLV->(Eof()) .and. ZLV->(ZLV_FILIAL + ZLV_PRODUT) == cChave
+            If RecLock("ZLV", .F.)
+               ZLV->(DbDelete())
+               ZLV->(MsUnlock())
+            EndIf
+            ZLV->(DbSkip())
+         EndDo
+         For nI := 1 to Len(aVols)
+            RecLock("ZLV", .T.)
+            ZLV->ZLV_FILIAL := FWxFilial("ZLV")
+            ZLV->ZLV_PRODUT := cCod
+            ZLV->ZLV_SEQ    := aVols[nI][1]
+            ZLV->ZLV_DESCRI := aVols[nI][2]
+            ZLV->ZLV_ALTURA := aVols[nI][3]
+            ZLV->ZLV_LARGUR := aVols[nI][4]
+            ZLV->ZLV_COMPRI := aVols[nI][5]
+            ZLV->ZLV_PESO   := aVols[nI][6]
+            ZLV->ZLV_UNIDAD := aVols[nI][7]
+            ZLV->ZLV_ESPECI := aVols[nI][8]
+            ZLV->ZLV_CODUSR := aU[1]
+            ZLV->ZLV_USUARI := aU[2]
+            ZLV->ZLV_DTALT  := Date()
+            ZLV->ZLV_HRALT  := Time()
+            ZLV->(MsUnlock())
+            jV := JsonObject():New()
+            jV["seq"]         := aVols[nI][1]
+            jV["descricao"]   := TxtOut(aVols[nI][2])
+            jV["altura"]      := aVols[nI][3]
+            jV["largura"]     := aVols[nI][4]
+            jV["comprimento"] := aVols[nI][5]
+            jV["peso"]        := aVols[nI][6]
+            jV["unidades"]    := aVols[nI][7]
+            jV["especie"]     := TxtOut(aVols[nI][8])
+            aAdd(aOut, jV)
+         Next nI
+
+         cEtapa := "05-resposta"
+         jResp["versao"]      := LG_VERSAO
+         jResp["produto"]     := TxtOut(cCod)
+         jResp["volumes"]     := aOut
+         jResp["alteradoPor"] := IIf(Len(aOut) > 0, TxtOut(aU[2]), "")
+         jResp["alteradoEm"]  := IIf(Len(aOut) > 0, IsoOut(Date()) + " " + Left(Time(), 5), "")
+         jRet := oRest:setStatusResponse(200, jResp:ToJson())
+         lOk := .T.
+         Exit
+      EndDo
+
+   Recover Using oErrCap
+      oRest:setKeyHeaderResponse("X-Erro-Etapa", cEtapa)
+      aErr := {500, "ERRO_INTERNO", "etapa=[" + cEtapa + "] " + TxtErro(oErrCap)}
+   End Sequence
+
+   ErrorBlock(bErrOld)
+   If aErr != Nil
+      jRet := BuildErro(aErr[1], aErr[2], aErr[3])
+   ElseIf !lOk
       jRet := BuildErro(500, "ERRO_INTERNO", "Erro inesperado.")
    EndIf
 Return jRet
@@ -4209,7 +4776,10 @@ Static Function TemTab(cAlias)
    Local cNome  := ""
    Local bErrAn := ErrorBlock({|oE| Break(oE) })
 
-   If cAlias == "ZLE"
+   If cAlias == "ZLV"
+      aCols := {"ZLV_FILIAL", "ZLV_PRODUT", "ZLV_SEQ", "ZLV_DESCRI", "ZLV_ALTURA", "ZLV_LARGUR", "ZLV_COMPRI", ;
+         "ZLV_PESO", "ZLV_UNIDAD", "ZLV_ESPECI", "ZLV_CODUSR", "ZLV_USUARI", "ZLV_DTALT", "ZLV_HRALT", "D_E_L_E_T_"}
+   ElseIf cAlias == "ZLE"
       aCols := {"ZLE_FILIAL", "ZLE_PEDIDO", "ZLE_NF", "ZLE_SERIE", "ZLE_DTENV", "ZLE_DTPREV", "ZLE_DTENTR", ;
          "ZLE_TPMAT", "ZLE_INDICA", "ZLE_TRANSP", "ZLE_CODUSR", "ZLE_USUARI", "ZLE_DTALT", "ZLE_HRALT", "D_E_L_E_T_"}
    ElseIf cAlias == "ZLC"

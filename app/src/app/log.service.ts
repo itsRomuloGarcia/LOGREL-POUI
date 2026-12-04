@@ -273,6 +273,62 @@ export interface JamefResposta {
 }
 
 /** Corpo do PUT: so os campos alterados. Datas AAAA-MM-DD, '' limpa */
+/** Volume (embalagem) de um produto: ZLV (API >= 2026-12-04b). Medidas em cm, peso bruto em kg */
+export interface ProdVolume {
+  seq?: string;
+  descricao: string;
+  altura: number;
+  largura: number;
+  comprimento: number;
+  peso: number;
+  /** unidades do produto que vao neste volume (1 = um volume por unidade) */
+  unidades: number;
+  especie: string;
+}
+
+/** Sugestao do historico: pedidos de UM produto so com peso lancado (medianas por unidade) */
+export interface ProdHistorico {
+  pedidos: number;
+  pesoBrutoUnid: number;
+  pesoLiquidoUnid: number;
+  volumesUnid: number;
+  pedidosVolume: number;
+  especie: string;
+}
+
+export interface Produto {
+  produto: string;
+  descricao: string;
+  tipo: string;
+  um: string;
+  /** B1_PESO e B1_PESBRU */
+  pesoLiquido: number;
+  pesoBruto: number;
+  quantidade: number;
+  pedidos: number;
+  ultimaVenda: string;
+  volumes: ProdVolume[];
+  alteradoPor: string;
+  alteradoEm: string;
+  historico: ProdHistorico | null;
+}
+
+export interface ProdutosResposta {
+  versao: string;
+  temCadastro: boolean;
+  mesesVendas: number;
+  mesesHistorico: number;
+  produtos: Produto[];
+}
+
+export interface ProdGravaResposta {
+  versao: string;
+  produto: string;
+  volumes: ProdVolume[];
+  alteradoPor: string;
+  alteradoEm: string;
+}
+
 export interface PedidoEdicao {
   /** C5_FECENT = saida PROGRAMADA (aba Programacao). Desde a API 2026-11-15b nao copia para o envio */
   previsaoSaida?: string;
@@ -363,6 +419,17 @@ export class LogService {
     return this.baseRest$.pipe(switchMap((b) => this.http.get<{ temHistorico: boolean; historico: HistLinha[] }>(`${b}${LOGISTICA}/historico`, { params })));
   }
 
+  /** Produtos vendidos e as embalagens cadastradas (API >= 2026-12-04b) */
+  produtos(meses: number): Observable<ProdutosResposta> {
+    const params = new HttpParams().set('meses', String(meses));
+    return this.baseRest$.pipe(switchMap((b) => this.http.get<ProdutosResposta>(`${b}${LOGISTICA}/produtos`, { params })));
+  }
+
+  /** Grava as embalagens de um produto (a lista substitui a anterior; vazia apaga) */
+  salvarProduto(produto: string, volumes: ProdVolume[]): Observable<ProdGravaResposta> {
+    return this.baseRest$.pipe(switchMap((b) => this.http.post<ProdGravaResposta>(`${b}${LOGISTICA}/produtos`, { produto, volumes })));
+  }
+
   /** Eventos da Jamef para uma NF do pedido (a Jamef aceita 1 consulta a cada 2 s) */
   jamef(pedido: string, nf: string, serie: string): Observable<JamefResposta> {
     const params = new HttpParams().set('pedido', pedido).set('nf', nf).set('serie', serie);
@@ -390,7 +457,7 @@ export function mensagemErro(err: unknown): string {
     if (msg) return msg;
     const url = err.url ? ` URL: ${semToken(err.url)}` : '';
     if (err.status === 0) return `Sem resposta do servidor REST (rede, CORS ou endereço).${url}`;
-    if (err.status === 404) return `Rota não encontrada no servidor (o RESTLOGREL foi compilado neste ambiente?).${url}`;
+    if (err.status === 404) return `Rota não encontrada no servidor (o RESTLOGREL ${/\/produtos/.test(err.url || '') ? '2026-12-04b ou mais novo ' : ''}foi compilado neste ambiente?).${url}`;
     return `Erro ${err.status} ${err.statusText || ''} ao consultar o Protheus.${url}`;
   }
   return String(err);

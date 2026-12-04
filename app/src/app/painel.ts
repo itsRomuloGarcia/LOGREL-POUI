@@ -1,6 +1,7 @@
 import * as G from './graficos';
 import { autoMapa, baixar, celulaCsv, dataIso, Destino, DESTINOS, DESTINOS_IMP, lerArquivo, lerTabela, numBR, numPedido, opcaoDe, semValor, simNao } from './importar';
 import { AbaXlsx, baixar as baixarXlsx, gerarXlsx } from './xlsx';
+import { ApiProdutos, Produtos } from './produtos';
 import { Custo, CustoEdicao, EnvioEdicao, EventoJamef, HistLinha, ItemPedido, JamefResposta, LocalJamef, LogResposta, Opcao, Pedido, PedidoEdicao, RastreamentoJamef } from './log.service';
 
 // Tela Logistica (pedidos de entrega): Quadros (previstos, faturados, enviados,
@@ -30,6 +31,8 @@ export interface Api {
   mensagemErro(e: unknown): string;
   diagnostico(): Promise<string>;
   fechar: (() => void) | null;
+  /** Aba Produtos e embalagens (ZLV). API >= 2026-12-04b */
+  produtos?: ApiProdutos;
   /** DANFE pela SPEDNFE (so dentro do Protheus; false = sem canal) */
   nota: ((acao: AcaoNf, d: { nota: string; serie: string; pedido: string }) => boolean) | null;
 }
@@ -542,6 +545,8 @@ const ABAS: [string, string][] = [
   ['entregas', 'Entregas'],
   ['lista', 'Lista completa'],
   ['indicadores', 'Indicadores'],
+  // cadastro das embalagens para a cotacao de frete (04/12/2026)
+  ['produtos', 'Produtos e embalagens'],
 ];
 
 export class Painel {
@@ -587,6 +592,9 @@ export class Painel {
   private hist: { pedido: string; linhas: HistLinha[] | null; erro: string } | null = null;
   private tAviso = 0;
   private tBusca = 0;
+  /** aba Produtos e embalagens: modulo proprio, com o DOM preservado entre os redesenhos */
+  private prod: Produtos | null = null;
+  private prodEl: HTMLElement | null = null;
   /** Programacao: texto do filtro da coluna "Nao sairam" */
   private fNaoSairam = '';
   private tFiltroNao = 0;
@@ -718,6 +726,7 @@ export class Painel {
     if (this.carregando || this.salvando || this.salvandoCusto || this.ocupados.size) return 'gravação em andamento';
     if (this.el.camada.querySelector('.gaveta')) return 'pedido aberto';
     if (this.el.camada.querySelector('.modal') || this.imp || this.xl) return 'janela aberta';
+    if (this.tela === 'produtos' && this.prod?.ocupado()) return 'embalagem sendo cadastrada';
     if (this.arrastando) return 'arrastando pedido';
     if ([...this.raiz.querySelectorAll<HTMLElement>('.multi-painel')].some((m) => !m.hidden)) return 'filtro aberto';
     const f = document.activeElement as HTMLElement | null;
@@ -1184,6 +1193,13 @@ export class Painel {
     this.el.abas.innerHTML = ABAS.map(([id, nome]) => `<a href="#${id}" data-tela="${id}" ${id === t ? 'aria-current="page"' : ''}>${nome}</a>`).join('');
     const g = this.resp?.geradoEm || '';
     this.el.sub.textContent = g ? `Gerado em ${g.slice(8, 10)}/${g.slice(5, 7)} ${g.slice(11, 16)} · ${n0(this.regs.length)} pedidos` : '';
+    // os filtros do topo sao dos pedidos: somem na aba de produtos
+    (this.raiz.querySelector('.controles') as HTMLElement).style.display = t === 'produtos' ? 'none' : '';
+    if (t === 'produtos') {
+      this.telaProdutos();
+      this.telaDesenhada = t;
+      return;
+    }
     if (this.erroCarga) {
       this.el.conteudo.innerHTML = `<section class="painel"><div class="corpo"><p class="erro"><b>Não foi possível consultar os dados.</b> ${esc(this.erroCarga)}</p><p class="nota">Veja o Diagnóstico no topo para o endereço do REST e o token.</p></div></section>`;
       return;
@@ -1208,6 +1224,21 @@ export class Painel {
     this.telaDesenhada = t;
     const kb2 = this.el.conteudo.querySelector('.kb-quadro') as HTMLElement | null;
     if (kb2 && rolKb) kb2.scrollLeft = rolKb;
+  }
+
+  // ---------- Produtos e embalagens ----------
+  /** Recoloca o elemento da aba (criado uma vez) no conteudo, sem redesenhar o que esta sendo digitado */
+  private telaProdutos(): void {
+    if (!this.api.produtos) {
+      this.el.conteudo.innerHTML = '<section class="painel"><div class="corpo"><p class="muted">Cadastro de produtos indisponível nesta versão.</p></div></section>';
+      return;
+    }
+    if (!this.prod || !this.prodEl) {
+      this.prodEl = document.createElement('div');
+      this.prod = new Produtos(this.prodEl, this.api.produtos);
+    }
+    if (this.prodEl.parentElement !== this.el.conteudo || this.el.conteudo.childElementCount !== 1) this.el.conteudo.replaceChildren(this.prodEl);
+    this.prod.mostrar();
   }
 
   // ---------- Quadros ----------
@@ -3374,6 +3405,7 @@ export class Painel {
   }
 
   private irPara(tela: string): void {
+    if (this.tela === 'produtos' && tela !== 'produtos' && this.prod?.ocupado() && !confirm('Descartar a embalagem que não foi salva?')) return;
     this.tela = tela;
     guardar('tela', tela);
     this.e.ord = { k: '', asc: false };
