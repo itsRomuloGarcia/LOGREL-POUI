@@ -2081,7 +2081,7 @@ Static Function ProdGrava()
                Exit
             EndIf
             If nAlt <= 0 .or. nLar <= 0 .or. nCom <= 0 .or. nAlt > 9999 .or. nLar > 9999 .or. nCom > 9999
-               aErr := {400, "MEDIDAS", "Volume " + cValToChar(nI) + ": altura, largura e comprimento em cm, maiores que zero."}
+               aErr := {400, "MEDIDAS", "Volume " + cValToChar(nI) + ": altura, largura e comprimento em cm, de 0,1 a 9999."}
                Exit
             EndIf
             If nPeso <= 0 .or. nPeso > 99999
