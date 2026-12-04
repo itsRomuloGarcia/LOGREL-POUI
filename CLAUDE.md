@@ -102,7 +102,8 @@ Pedido do usuário: "colocar na tela do logrel o botão de rastreio igual está 
     - `envios` (`EnviosUf`/`EnviosQry`, só se `C5_ZDTENV` e `C5_ZDTENTR` existem): SC5 com envio nos últimos `LG_PREV_DIAS` (730) e entrega ≥ envio (a **1ª tentativa**, `C5_ZDTENTR`, mesmo com reentrega), cidade/UF do cliente de entrega (SAE/SFE), mais os envios da ZLE (com `TemTab("ZLE")`), até `LG_PREV_MAX` (5000, `maisEnvios`). Cada envio: pedido, NF, envio, entrega, reentrega, transportadora (código e nome), cidade e `mesmaCidade`;
     - também `jamef` (`TranspJamef()`) e `jamefAtivo` (`FindFunction("U_JAMEFCOT")`).
   - `GET /logistica/previsao/jamef?cep=&data=AAAA-MM-DD` (`PrevJamef`): data hoje ou depois; origem da SM0 (`M0_CEPENT`, CNPJ) e filial por `U_JAMEFFIL`; **carga de referência** `LG_PREV_PESO` 10 kg, 1 volume, `LG_PREV_VALOR` 1000, `LG_PREV_M3` 0,05, `tipoTransporte` 1, devedor e remetente = a empresa. Responde só a previsão, a modalidade, a rota, a mensagem e o protocolo. 501 sem `U_JAMEFCOT`, 4xx da Jamef = 422 `JAMEF_RECUSOU`, 429 = 429, outro = 502. **Cada consulta cria uma cotação no sistema da Jamef.**
-  - Toda consulta nova ao dicionário leva `LG_OWNER`. Não testado no Protheus.
+  - Toda consulta nova ao dicionário leva `LG_OWNER`.
+  - **04/12/2026: compilada na homologação e testada pela API** (resultados no CLAUDE.md do LOGRASTRO): cidades em 1,2 s (SP), destino em até 1 s, histórico batendo com o GET da logística, prazo da Jamef em ~1 s, peso não muda o prazo (10 × 300 kg). **Achado: o REST do TOTVS Cloud devolve todo 4xx como 500** (400, 404, 409, 422 de todas as rotas, antigas também), com a mensagem certa no `X-Erro` e o corpo trocado por `{"code":500,...}`. Quem consome a API não pode decidir pelo status 4xx: usar a mensagem do `X-Erro`.
 - **Sem trava de acesso na API** desde `2026-11-18a`. Pedido do usuário em 18/11/2026: "tire isso desse fonte VSACESSO ... as próximas APIs, não coloque, pergunte antes". Até a `2026-11-16a` as três rotas chamavam `U_VSAPIACE(.T., "U_LOGRELAPP")` (`MV_VSAPUSR` ou rotina no menu). **Não recolocar.** Em API nova, perguntar antes de pôr qualquer trava.
 
 ## Regras (decisões da 1ª versão, 13/11/2026 — a confirmar com o usuário)
@@ -427,7 +428,7 @@ Pedido do usuário: "colocar na tela do logrel o botão de rastreio igual está 
   - **Não compilado nem testado no Protheus.** A tela foi testada com uma API falsa (ver o LOGRASTRO).
 
 ## Pendências
-- **04/12/2026 (previsão de entrega):** compilar o `RESTLOGREL.tlpp` `2026-12-04a` (inclui a `03d`; na homologação **no ambiente `romulo`**) junto com o `lograstro.app` de 04/12 do LOGRASTRO. A tela da logística não muda. Conferir o tempo do `/previsao/destino` em SP e do `/previsao/cidades` (UNION da SA1 com a SA2 agrupando por cidade e CEP).
+- **04/12/2026 (previsão de entrega):** `2026-12-04a` compilada e testada na homologação. Falta a produção (`RESTLOGREL.tlpp` `2026-12-04a` + `lograstro.app`). A tela da logística não muda.
 - **04/12/2026 (cores da Jamef):** subir o `logrel.app` de 04/12 (homologação e produção). A API não muda; precisa da `2026-12-03d` para o botão aparecer.
 - **03/12/2026 (botão Jamef na gaveta):** compilar o `RESTLOGREL.tlpp` `2026-12-03d`, que já inclui a `03c`, e subir o `logrel.app` e o `lograstro.app` novos. Sem a `03d`, a tela da logística só não mostra o botão.
 - **03/12/2026 (cotação Jamef):** compilar o `RESTLOGREL.tlpp` `2026-12-03c`, que já inclui a `03b`, com o `JAMEFAPI.tlpp` novo (`U_JAMEFCOT`/`U_JAMEFFIL`) e o `lograstro.app` com a aba de cotação. A tela da logística não muda.
