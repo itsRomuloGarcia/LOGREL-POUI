@@ -557,6 +557,9 @@ html, body { margin: 0; background: var(--bg); }
 .rx .jm-dados { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px 16px; margin: 0; font-size: 13px; }
 .rx .jm-dados dt { color: var(--muted); font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.02em; }
 .rx .jm-dados dd { margin: 2px 0 0; line-height: 1.4; }
+/* o botao do comprovante nao pode passar por cima da coluna ao lado (06/12/2026, print do usuario) */
+.rx .jm-dados > div { min-width: 0; }
+.rx .jm-dados dd .btn { display: inline-block; max-width: 100%; white-space: normal; text-align: center; }
 
 /* Logistica: numeros de serie na linha do produto (16/11/2026) */
 .rx .series-rot { display: block; margin-top: 6px; font-size: 11px; font-weight: 700; letter-spacing: .3px; text-transform: uppercase; color: var(--fg-2, var(--fg)); opacity: .75; }

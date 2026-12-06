@@ -2145,7 +2145,7 @@ export class Painel {
       x.conhecimento?.numero ? ['CT-e', `<span class="mono">${esc(nfCurta(x.conhecimento.numero))}</span>${x.conhecimento.serie ? ` série ${esc(x.conhecimento.serie)}` : ''}`] : null,
       ['Previsão da Jamef', prev ? fmt(prev) : esc(x.frete?.previsaoEntrega || 'não informada')],
       x.destinatario?.nome ? ['Destinatário', `${esc(x.destinatario.nome)}${localJm(x.destinatario) ? `<br><span class="muted">${esc(localJm(x.destinatario))}</span>` : ''}`] : null,
-      url ? ['Comprovante', `<a class="btn" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Ver comprovante de entrega</a>`] : null,
+      url ? ['Comprovante', `<a class="btn" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="Abre o comprovante de entrega da Jamef">Ver comprovante</a>`] : null,
       x.tipo && !/normal/i.test(x.tipo) ? ['Tipo', `<span class="pill mat">${esc(x.tipo)}</span>`] : null,
     ].filter(Boolean) as [string, string][];
     const grade = `<dl class="jm-dados">${dados.map(([t, v]) => `<div><dt>${esc(t)}</dt><dd>${v}</dd></div>`).join('')}</dl>`;
