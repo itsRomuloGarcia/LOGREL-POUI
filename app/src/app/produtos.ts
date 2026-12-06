@@ -1,4 +1,6 @@
+import { baixar, lerArquivo } from './importar';
 import { ProdGravaResposta, ProdVolume, Produto, ProdutosResposta } from './log.service';
+import { csvCadastradas, csvModelo, csvResultado, LeituraImp, lerImportacao, ProdImp, TITULO, volTxt } from './produtos-imp';
 
 // Aba "Produtos e embalagens" do LOGREL (04/12/2026, pedido do usuario): a
 // logistica cadastra a embalagem de cada produto vendido (tabela ZLV, uma
@@ -28,6 +30,16 @@ interface Rascunho {
 }
 
 type Situacao = 'todos' | 'sem' | 'com';
+
+/** Importacao de embalagens por planilha (06/12/2026) */
+interface Imp {
+  etapa: 'colar' | 'previa' | 'gravando' | 'fim';
+  texto: string;
+  erro: string;
+  leitura: LeituraImp | null;
+  ver: 'todos' | 'gravar' | 'problema';
+  feitos: number;
+}
 type Ordem = 'vendas' | 'codigo' | 'descricao' | 'ultima';
 
 const MESES = [6, 12, 24, 36];
@@ -100,6 +112,7 @@ export class Produtos {
   private salvando = false;
   private erroEd = '';
   private tBusca = 0;
+  private imp: Imp | null = null;
 
   constructor(
     private readonly raiz: HTMLElement,
@@ -116,12 +129,14 @@ export class Produtos {
             <div class="campo"><label for="pr-ord">Ordem</label><select id="pr-ord"><option value="vendas">Mais vendidos</option><option value="ultima">Venda mais recente</option><option value="codigo">Código</option><option value="descricao">Descrição</option></select></div>
             <div class="campo"><label for="pr-meses">Vendidos nos últimos</label><select id="pr-meses">${MESES.map((m) => `<option value="${m}" ${m === 12 ? 'selected' : ''}>${m} meses</option>`).join('')}</select></div>
             <div class="campo campo-limpar"><button type="button" class="btn" data-pr="atualizar">Atualizar</button></div>
+            <div class="campo campo-limpar"><button type="button" class="btn" data-pr="imp">Importar embalagens</button></div>
           </div>
           <div id="pr-msg" aria-live="polite"></div>
           <div id="pr-tab"></div>
         </div>
       </section>
-    </section>`;
+    </section>
+    <div id="pr-imp"></div>`;
     this.ligar();
   }
 
@@ -132,7 +147,7 @@ export class Produtos {
 
   /** Ha embalagem sendo digitada e nao salva (o painel nao atualiza nem troca de aba sem perguntar) */
   ocupado(): boolean {
-    return this.salvando || (!!this.aberto && this.sujo());
+    return this.salvando || !!this.imp || (!!this.aberto && this.sujo());
   }
 
   // ---------- dados ----------
@@ -420,11 +435,192 @@ export class Produtos {
     }
   }
 
+  // ---------- importacao por planilha (06/12/2026) ----------
+  private abrirImp(): void {
+    if (!this.carregado) {
+      this.aviso = 'Espere a lista de produtos carregar para importar.';
+      this.desenharMsg();
+      return;
+    }
+    if (this.resp && !this.resp.temCadastro) {
+      this.aviso = 'A tabela de embalagens (ZLV) ainda não existe neste ambiente: não dá para importar.';
+      this.desenharMsg();
+      return;
+    }
+    if (this.aberto) {
+      if (this.sujo() && !confirm('Descartar a embalagem que não foi salva?')) return;
+      this.fecharEditor();
+      this.desenharTabela();
+    }
+    this.imp = { etapa: 'colar', texto: '', erro: '', leitura: null, ver: 'todos', feitos: 0 };
+    this.desenharImp();
+    (this.raiz.querySelector('#pr-imp-texto') as HTMLTextAreaElement | null)?.focus();
+  }
+
+  private fecharImp(): void {
+    if (!this.imp || this.imp.etapa === 'gravando') return;
+    this.imp = null;
+    this.desenharImp();
+  }
+
+  private lerImp(): void {
+    const imp = this.imp;
+    if (!imp) return;
+    const r = lerImportacao(imp.texto, this.lista);
+    if (r.erro) imp.erro = r.erro;
+    else if (!r.prods.length) imp.erro = 'Nenhuma linha com produto.';
+    else {
+      imp.erro = '';
+      imp.leitura = r;
+      imp.etapa = 'previa';
+      imp.ver = 'todos';
+    }
+    this.desenharImp();
+  }
+
+  private async gravarImp(): Promise<void> {
+    const imp = this.imp;
+    if (!imp?.leitura || imp.etapa !== 'previa') return;
+    const alvo = imp.leitura.prods.filter((p) => p.st === 'novo' || p.st === 'troca');
+    if (!alvo.length) return;
+    imp.etapa = 'gravando';
+    imp.feitos = 0;
+    this.desenharImp();
+    let recarregar = false;
+    for (const p of alvo) {
+      try {
+        const g = await this.api.salvar(p.produto, p.vols);
+        p.res = 'ok';
+        const l = this.lista.find((x) => x.produto === p.produto);
+        if (l) {
+          l.volumes = g.volumes || [];
+          l.alteradoPor = g.alteradoPor || '';
+          l.alteradoEm = g.alteradoEm || '';
+        } else recarregar = true;
+      } catch (e) {
+        p.res = 'falha';
+        p.msg = this.api.mensagemErro(e);
+      }
+      imp.feitos++;
+      this.desenharImp();
+    }
+    imp.etapa = 'fim';
+    const ok = alvo.filter((p) => p.res === 'ok').length;
+    this.aviso = `Importação: ${ok} ${ok === 1 ? 'embalagem gravada' : 'embalagens gravadas'}${ok < alvo.length ? `, ${alvo.length - ok} com falha` : ''}.`;
+    this.desenhar();
+    this.desenharImp();
+    if (recarregar) void this.carregar();
+  }
+
+  private desenharImp(): void {
+    const el = this.raiz.querySelector('#pr-imp') as HTMLElement;
+    const imp = this.imp;
+    const rolagem = (el.querySelector('.imp-lista') as HTMLElement | null)?.scrollTop || 0;
+    if (!imp) {
+      el.innerHTML = '';
+      return;
+    }
+    let corpo = '';
+    let rodape = '';
+    let sub = 'Cole as linhas do Excel ou escolha um CSV. Nada é gravado antes da sua confirmação.';
+    if (imp.etapa === 'colar') {
+      corpo = `<div class="pilha">
+        <label class="campo"><span class="rot-imp">Linhas da planilha (com a linha de títulos)</span>
+        <textarea id="pr-imp-texto" class="imp-texto" spellcheck="false" placeholder="Selecione as células no Excel (com os títulos), copie e cole aqui.">${esc(imp.texto)}</textarea></label>
+        <div class="acoes"><label class="btn">Escolher arquivo CSV<input type="file" accept=".csv,.txt" data-pr-arq hidden></label>
+          <button type="button" class="btn-txt" data-pr="imp-modelo">Baixar modelo (produtos sem embalagem)</button>
+          <button type="button" class="btn-txt" data-pr="imp-cad">Baixar as embalagens cadastradas</button></div>
+        ${imp.erro ? `<p class="erro">${esc(imp.erro)}</p>` : ''}
+        <p class="nota"><b>Uma linha por volume.</b> Produto que sai com a base em outro volume: duas linhas com o mesmo código. Colunas reconhecidas pelo título: ${Object.values(TITULO)
+          .map((t) => esc(t))
+          .join(', ')} (Produto, altura, largura, comprimento e peso são obrigatórios; sem unidades = 1). Medidas em cm e peso em kg, como 1.234,56 ou 1234.56.</p>
+        <p class="nota">A embalagem de cada produto da planilha é <b>trocada</b> pela da planilha. Produto que não está na planilha não muda, e linha sem medidas é ignorada: a importação nunca apaga embalagem.</p></div>`;
+      rodape = `<button type="button" class="btn" data-pr="imp-fechar">Cancelar</button><button type="button" class="btn pri" data-pr="imp-ler">Ver prévia</button>`;
+    } else {
+      const ps = imp.leitura?.prods || [];
+      const gravar = ps.filter((p) => p.st === 'novo' || p.st === 'troca');
+      const erro = ps.filter((p) => p.st === 'erro');
+      const igual = ps.filter((p) => p.st === 'igual' || p.st === 'vazio');
+      const gravados = ps.filter((p) => p.res === 'ok').length;
+      const falhas = ps.filter((p) => p.res === 'falha').length;
+      const vis = ps.filter((p) =>
+        imp.ver === 'todos' ? true : imp.ver === 'gravar' ? (p.st === 'novo' || p.st === 'troca') && p.res !== 'falha' : p.st === 'erro' || p.res === 'falha',
+      );
+      const pill = (p: ProdImp) =>
+        p.res === 'ok'
+          ? '<span class="pill noprazo">Gravado</span>'
+          : p.res === 'falha'
+            ? '<span class="pill atrasado">Falhou</span>'
+            : p.st === 'novo'
+              ? `<span class="pill mat">${imp.etapa === 'previa' ? 'Novo' : 'Na fila'}</span>`
+              : p.st === 'troca'
+                ? `<span class="pill vence">${imp.etapa === 'previa' ? 'Troca a embalagem' : 'Na fila'}</span>`
+                : p.st === 'erro'
+                  ? '<span class="pill atrasado">Com erro</span>'
+                  : `<span class="pill semprev">${p.st === 'igual' ? 'Sem alteração' : 'Sem medidas'}</span>`;
+      const det = (p: ProdImp) =>
+        [
+          ...p.erros.map((x) => `<li class="erro">${esc(x)}</li>`),
+          ...(p.msg ? [`<li class="erro">${esc(p.msg)}</li>`] : []),
+          ...(p.st === 'erro' || p.st === 'vazio' ? [] : p.vols.map((v, i) => `<li>${esc(p.vols.length > 1 ? `${v.descricao || `Volume ${i + 1}`}: ` : '')}${esc(volTxt(v))}</li>`)),
+          ...(p.st === 'troca' ? [`<li class="muted">Hoje: ${p.atual.map((v) => esc(volTxt(v))).join(' + ')}</li>`] : []),
+          ...p.avisos.map((x) => `<li class="aviso-i">${esc(x)}</li>`),
+        ].join('');
+      const chip = (k: Imp['ver'], t: string, n: number) => `<button type="button" class="chip" data-pr="imp-ver" data-ver="${k}" aria-pressed="${imp.ver === k}">${t}<span class="n">${nf(n)}</span></button>`;
+      if (imp.etapa === 'previa')
+        sub = `${nf(gravar.length)} ${gravar.length === 1 ? 'produto para gravar' : 'produtos para gravar'} · ${nf(igual.length)} sem alteração · ${nf(erro.length)} com erro (ficam de fora).`;
+      else if (imp.etapa === 'gravando') sub = `Gravando ${nf(imp.feitos)} de ${nf(gravar.length)}… não feche esta janela.`;
+      else sub = `${nf(gravados)} ${gravados === 1 ? 'gravado' : 'gravados'}${falhas ? ` · ${nf(falhas)} ${falhas === 1 ? 'falhou' : 'falharam'}` : ''}${erro.length ? ` · ${nf(erro.length)} com erro na planilha` : ''}.`;
+      corpo = `<div class="pilha"><div class="chips">${chip('todos', 'Todos', ps.length)}${chip('gravar', 'Para gravar', gravar.length - falhas)}${chip('problema', 'Com problema', erro.length + falhas)}</div>
+        <div class="tabela-wrap imp-lista"><table class="imp-tab"><thead><tr><th>Linha</th><th>Produto</th><th>Situação</th><th>Volumes / problema</th></tr></thead><tbody>${
+          vis
+            .slice(0, 1000)
+            .map(
+              (p) =>
+                `<tr class="sem-clique"><td class="num">${esc(p.linhas.join(', '))}</td><td><span class="mono">${esc(p.produto || '–')}</span>${p.descricao ? `<br><span class="muted">${esc(p.descricao)}</span>` : ''}</td><td>${pill(p)}</td><td class="quebra"><ul class="imp-det">${det(p)}</ul></td></tr>`,
+            )
+            .join('') || '<tr class="sem-clique"><td colspan="4" class="muted">Nenhum produto.</td></tr>'
+        }</tbody></table></div></div>`;
+      if (imp.etapa === 'previa')
+        rodape = `<button type="button" class="btn-txt" data-pr="imp-baixar">Baixar prévia (CSV)</button><button type="button" class="btn" data-pr="imp-voltar">Voltar</button><button type="button" class="btn pri" data-pr="imp-gravar" ${gravar.length ? '' : 'disabled'}>Gravar ${nf(gravar.length)} ${gravar.length === 1 ? 'produto' : 'produtos'}</button>`;
+      else if (imp.etapa === 'gravando') rodape = `<button type="button" class="btn pri" disabled>Gravando ${nf(imp.feitos)} de ${nf(gravar.length)}…</button>`;
+      else rodape = `<button type="button" class="btn-txt" data-pr="imp-baixar">Baixar resultado (CSV)</button><button type="button" class="btn pri" data-pr="imp-fechar">Fechar</button>`;
+    }
+    el.innerHTML = `<div class="fundo fundo-modal" data-pr="imp-fechar"></div><div class="modal largo imp" role="dialog" aria-modal="true" aria-label="Importar embalagens"><header><h2>Importar embalagens por planilha</h2><p>${esc(sub)}</p></header><div class="corpo">${corpo}</div><footer>${rodape}</footer></div>`;
+    const lista = el.querySelector('.imp-lista') as HTMLElement | null;
+    if (lista && rolagem) lista.scrollTop = rolagem;
+  }
+
+  /** Cliques da janela de importacao (true = tratado) */
+  private cliqueImp(acao: string, b: HTMLElement): boolean {
+    const imp = this.imp;
+    const hoje = new Date().toISOString().slice(0, 10);
+    if (acao === 'imp') this.abrirImp();
+    else if (!imp) return false;
+    else if (acao === 'imp-fechar') this.fecharImp();
+    else if (acao === 'imp-ler') this.lerImp();
+    else if (acao === 'imp-voltar') {
+      imp.etapa = 'colar';
+      imp.leitura = null;
+      this.desenharImp();
+    } else if (acao === 'imp-gravar') void this.gravarImp();
+    else if (acao === 'imp-ver') {
+      imp.ver = (b.dataset['ver'] as Imp['ver']) || 'todos';
+      this.desenharImp();
+    } else if (acao === 'imp-modelo') baixar(`embalagens-modelo-${hoje}.csv`, csvModelo(this.lista));
+    else if (acao === 'imp-cad') baixar(`embalagens-cadastradas-${hoje}.csv`, csvCadastradas(this.lista));
+    else if (acao === 'imp-baixar') baixar(`embalagens-${imp.etapa === 'previa' ? 'previa' : 'resultado'}-${hoje}.csv`, csvResultado(imp.leitura?.prods || []));
+    else return false;
+    return true;
+  }
+
   private ligar(): void {
     this.raiz.addEventListener('click', (ev) => {
       const t = ev.target as HTMLElement;
       const b = t.closest('[data-pr]') as HTMLElement | null;
       const acao = b?.dataset['pr'];
+      if (acao && b && acao.startsWith('imp') && this.cliqueImp(acao, b)) return;
+      if (t.closest('#pr-imp')) return;
       if (acao === 'atualizar') {
         if (this.ocupado() && !confirm('Descartar a embalagem que não foi salva?')) return;
         this.fecharEditor();
@@ -464,6 +660,10 @@ export class Produtos {
     });
     this.raiz.addEventListener('input', (ev) => {
       const t = ev.target as HTMLInputElement;
+      if (t.id === 'pr-imp-texto' && this.imp) {
+        this.imp.texto = t.value;
+        return;
+      }
       if (t.id === 'pr-busca') {
         clearTimeout(this.tBusca);
         this.tBusca = window.setTimeout(() => {
@@ -482,6 +682,16 @@ export class Produtos {
     });
     this.raiz.addEventListener('change', (ev) => {
       const t = ev.target as HTMLSelectElement;
+      const arq = (ev.target as HTMLInputElement).files?.[0];
+      if ((ev.target as HTMLElement).hasAttribute('data-pr-arq') && arq && this.imp) {
+        void lerArquivo(arq).then((txt) => {
+          if (!this.imp) return;
+          this.imp.texto = txt;
+          this.imp.erro = '';
+          this.lerImp();
+        });
+        return;
+      }
       if (t.id === 'pr-sit') {
         this.situacao = t.value as Situacao;
         this.limite = LIMITE;
@@ -502,6 +712,11 @@ export class Produtos {
     // Enter num campo do volume salva
     this.raiz.addEventListener('keydown', (ev) => {
       const t = ev.target as HTMLElement;
+      if ((ev as KeyboardEvent).key === 'Escape' && this.imp) {
+        ev.stopPropagation();
+        this.fecharImp();
+        return;
+      }
       if ((ev as KeyboardEvent).key === 'Enter' && t.dataset['k']) {
         ev.preventDefault();
         void this.salvar();
