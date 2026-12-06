@@ -4,7 +4,7 @@ Tela PO UI dentro do Protheus para a logística acompanhar e editar os pedidos d
 
 | Parte | Arquivo | Vai para o RPO |
 |---|---|---|
-| API | `API/RESTLOGREL.tlpp` (`getVsLogPedidos`, `putVsLogPedido`, `postVsLogBusca`, `postVsLogCusto`, `getVsLogHistorico`, `getVsLogRevDiag`, `postVsLogEnvio`, `getVsLogRastreio`, `getVsLogRastJamef`, `getVsLogCotPedido`, `postVsLogCotJamef`, `getVsLogPrevCidades`, `getVsLogPrevDestino`, `getVsLogPrevJamef`, `getVsLogProdutos`, `postVsLogProduto`), versão `LG_VERSAO` = `2026-12-04b` | sim |
+| API | `API/RESTLOGREL.tlpp` (`getVsLogPedidos`, `putVsLogPedido`, `postVsLogBusca`, `postVsLogCusto`, `getVsLogHistorico`, `getVsLogRevDiag`, `postVsLogEnvio`, `getVsLogRastreio`, `getVsLogRastJamef`, `getVsLogCotPedido`, `postVsLogCotJamef`, `getVsLogPrevCidades`, `getVsLogPrevDestino`, `getVsLogPrevJamef`, `getVsLogProdutos`, `postVsLogProduto`), versão `LG_VERSAO` = `2026-12-06a` | sim |
 | Tabelas | `COMPAT/LOGRELUPD.prw` (`U_LOGRELUPD`): campos `C5_Z*` (Exportar/Importar) e, desde 19/11/2026, as tabelas ZLC/ZLH (opção Tabelas + carga inicial); depois ZLE (25/11) e ZLV (embalagens dos produtos, 04/12) | sim |
 | Menu | `LOGRELAPP/LOGRELAPP.PRW` (`U_LOGRELAPP` → `FwCallApp("logrel")`) | sim |
 | Tela | `app/` (Angular 21, PO UI 21.36, `@totvs/protheus-lib-core` 21.1.4) → `app/dist/<ambiente>/logrel.app` | sim (recurso) |
@@ -444,7 +444,16 @@ Pedido do usuário: "colocar na tela do logrel o botão de rastreio igual está 
   - O `IDEIAS-RASTREIO.md` (proposta da manhã de 02/12) saiu daqui: as decisões estão no CLAUDE.md do LOGRASTRO.
   - **Não compilado nem testado no Protheus.** A tela foi testada com uma API falsa (ver o LOGRASTRO).
 
+- **06/12/2026, pedido do usuário: rastreio e lista de produtos só com o que a logística acompanha** (API `2026-12-06a`, só o `RESTLOGREL.tlpp`; telas sem mudança).
+  - **Rastreio** (`LocalizaPedidos`): a busca passou a exigir um item (sem x923) com TES de saída que movimenta estoque em pedido normal, TES 610 (`LG_TES_INCLUI`) ou o pedido com envio lançado (`C5_ZDTENV`), como o GET da logística. Decisões do usuário: (1) pedido **sem NF** com TES sem estoque também some (serviço 560, simples faturamento 550 antes da NF); (2) pedido com envio lançado continua aparecendo, igual ao LOGREL; (3) **devolução** (`C5_TIPO = 'D'`) continua aparecendo, com qualquer TES.
+  - Levantamento na homologação antes da mudança (só leitura, 06/12): 589 pedidos com NF apareciam só no rastreio (534 da TES 550, 19 da 560, 14 da 523, 17 devoluções 70x, 5 outros) e 188 sem NF com TES sem estoque estavam nos Previstos do LOGREL (179 da 560). 226 pedidos com NF e TES sem estoque estão no LOGREL por terem envio lançado (515: 55, 608: 12, 695: 8…). O `F4_ESTOQUE` dessas TES não foi conferido (a API não devolve); vale olhar a **515** no Configurador.
+  - **Produtos e embalagens** (pedido do usuário: "o que for serviço, que não movimenta estoque, não precisa mostrar"): `ProdVendidos` só conta venda com TES que movimenta estoque em pedido normal (ou 610); produto só na ZLV continua na lista. `ProdHistorico` ignora as linhas de serviço (pedido com 1 produto + serviço passa a contar como "um produto só").
+  - **Cotação pelo pedido:** os `itens` do `/cotacao/pedido` só levam os itens que movimentam estoque (serviço não vira "sem embalagem" na carga). O valor da nota não mudou.
+  - Cada item do `ConsultaPedidos` ganhou `movEstoque` (`F4_TIPO = 'S'` e `F4_ESTOQUE = 'S'`, ou TES do `LG_TES_INCLUI`). Fica fora da lista fechada do rastreio. A tela da logística ignora a chave.
+  - **Não compilado nem testado no Protheus.** Compilar no `romulo` (homologação) e conferir: rastreio do 005037 (TES 550) e do 005044 (TES 560) sem resultado; um pedido de devolução (70x) ainda aparece; a aba Produtos sem os itens de serviço; cotação de um pedido com item de serviço.
+
 ## Pendências
+- **06/12/2026 (`2026-12-06a`):** compilar o `RESTLOGREL.tlpp` no `romulo` e conferir (ver a seção de 06/12). Na produção, compilar a `06a` no lugar da `04b`: ela inclui tudo da `04b`.
 - **04/12/2026 (produtos e embalagens, `2026-12-04b`):** na homologação, (1) compilar o `LOGRELUPD.prw` e rodar o `U_LOGRELUPD`, opção **Tabelas** (cria a **ZLV**), e sair e entrar no Protheus; (2) compilar o `RESTLOGREL.tlpp` `2026-12-04b` no ambiente `romulo`; (3) subir o `logrel.app` e o `lograstro.app` de 04/12. Conferir na homologação: GET `/produtos` (tempo, histórico batendo com pedidos de um produto só), gravar e apagar uma embalagem, cotação de um pedido com todos os produtos cadastrados. Depois a produção. A previsão de entrega (`04a`) já vai junto.
 - **04/12/2026 (previsão de entrega):** `2026-12-04a` compilada e testada na homologação. Falta a produção (`RESTLOGREL.tlpp` `2026-12-04a` + `lograstro.app`). A tela da logística não muda.
 - **04/12/2026 (cores da Jamef):** subir o `logrel.app` de 04/12 (homologação e produção). A API não muda; precisa da `2026-12-03d` para o botão aparecer.

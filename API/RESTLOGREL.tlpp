@@ -170,6 +170,22 @@
 //   (decisao do usuario). Pedido e NF: sem periodo. Ate LG_RAST_MAX pedidos,
 //   mais novos primeiro ("maisResultados" avisa que passou).
 //   Fora: remessa por conta e ordem (CFOP x923), como na tela da logistica.
+//   2026-12-06a (pedido do usuario em 06/12/2026): so pedido que a logistica
+//   acompanha. Precisa de um item (sem x923) com TES de saida que movimenta
+//   estoque (F4_TIPO = 'S' e F4_ESTOQUE = 'S') em pedido normal, ou TES de
+//   LG_TES_INCLUI (610), ou o pedido com envio lancado (C5_ZDTENV), como o GET
+//   da logistica. Diferente do GET: vale tambem para o pedido SEM nota (servico
+//   560 e simples faturamento 550 da venda futura nao aparecem nem antes da
+//   NF), e devolucao (C5_TIPO = 'D') aparece com qualquer TES. Conferido na
+//   homologacao em 06/12: saem 534 pedidos da TES 550, 19 da 560, 14 da 523 e
+//   poucos outros com NF, e ~190 sem NF (quase todos 560).
+//   Na mesma versao (pedido do usuario: "o que for servico, que nao movimenta
+//   estoque, nao precisa mostrar"): o GET /logistica/produtos so conta venda
+//   com TES que movimenta estoque em pedido normal (ou 610), e o historico do
+//   peso ignora as linhas de servico; o GET /logistica/cotacao/pedido manda
+//   nos "itens" so os que movimentam estoque (o valor da nota nao muda). Cada
+//   item do ConsultaPedidos ganhou "movEstoque" (F4_TIPO = S e F4_ESTOQUE = S,
+//   ou TES de LG_TES_INCLUI); fica fora da lista fechada do rastreio.
 //   Monta os pedidos pelo ConsultaPedidos (como a /busca) e responde SO os
 //   campos do rastreio (PedidoRastreio, lista fechada): sem custos, frete,
 //   valores, reembolso, historico, observacoes internas e telefone. Os CTEs
@@ -259,7 +275,7 @@
 
 Namespace Videosoft.Logistica.Pedidos
 
-#define LG_VERSAO     "2026-12-04b"
+#define LG_VERSAO     "2026-12-06a"
 // Combos da finalizacao sem entrega (gravados na ZLH, nao no SX3)
 #define FIN_MOTIVOS   "E=Extravio;P=Enviado em outro pedido;O=Outro motivo"
 #define FIN_REEMB     "P=Pendente;S=Reembolsado;N=Sem reembolso"
@@ -1402,13 +1418,16 @@ Static Function CotPedido()
             jIt := jP["itens"][nI]
             If !jIt["residuo"] .and. !(Right(SStr(jIt["cfop"]), 3) == "923")
                nValor += NNum(jIt["valor"])
-               // itens por produto para a carga pelo cadastro de embalagens (2026-12-04b)
-               nPos := aScan(aItens, {|x| x[1] == SStr(jIt["produto"])})
-               If nPos == 0
-                  aAdd(aItens, {SStr(jIt["produto"]), jIt["descricao"], 0})
-                  nPos := Len(aItens)
+               // itens por produto para a carga pelo cadastro de embalagens (2026-12-04b);
+               // servico e simples faturamento nao vao na carga (2026-12-06a)
+               If ValType(jIt["movEstoque"]) != "L" .or. jIt["movEstoque"]
+                  nPos := aScan(aItens, {|x| x[1] == SStr(jIt["produto"])})
+                  If nPos == 0
+                     aAdd(aItens, {SStr(jIt["produto"]), jIt["descricao"], 0})
+                     nPos := Len(aItens)
+                  EndIf
+                  aItens[nPos][3] += NNum(jIt["quantidade"])
                EndIf
-               aItens[nPos][3] += NNum(jIt["quantidade"])
             EndIf
          Next nI
       EndIf
@@ -1795,13 +1814,16 @@ Static Function ProdVendidos(dDe)
       "FROM " + RetSqlName("SC6") + " SC6 " + ;
       "INNER JOIN " + RetSqlName("SC5") + " SC5 ON SC5.C5_FILIAL = SC6.C6_FILIAL AND SC5.C5_NUM = SC6.C6_NUM AND SC5.D_E_L_E_T_ = ' ' " + ;
       "LEFT JOIN " + RetSqlName("SB1") + " SB1 ON SB1.B1_FILIAL = ? AND SB1.B1_COD = SC6.C6_PRODUTO AND SB1.D_E_L_E_T_ = ' ' " + ;
+      "LEFT JOIN " + RetSqlName("SF4") + " SF4 ON SF4.F4_FILIAL = ? AND SF4.F4_CODIGO = SC6.C6_TES AND SF4.D_E_L_E_T_ = ' ' " + ;
       "WHERE SC6.C6_FILIAL = ? AND SC6.D_E_L_E_T_ = ' ' AND SC5.C5_EMISSAO >= ? " + ;
       "AND SUBSTR(SC6.C6_CF, 2, 3) <> '923' " + ;
+      "AND ( ( SC5.C5_TIPO = 'N' AND SF4.F4_TIPO = 'S' AND SF4.F4_ESTOQUE = 'S' ) OR SC6.C6_TES IN (" + LG_TES_INCLUI + ") ) " + ;
       "GROUP BY SC6.C6_PRODUTO"
    oStmt := FWExecStatement():New(cQuery)
    oStmt:SetString(1, FWxFilial("SB1"))
-   oStmt:SetString(2, FWxFilial("SC6"))
-   oStmt:SetString(3, DToS(dDe))
+   oStmt:SetString(2, FWxFilial("SF4"))
+   oStmt:SetString(3, FWxFilial("SC6"))
+   oStmt:SetString(4, DToS(dDe))
    cAl := oStmt:OpenAlias(GetNextAlias())
    If !Empty(cAl) .and. Select(cAl) > 0
       Do While !(cAl)->(Eof())
@@ -1897,7 +1919,8 @@ Static Function ProdVolumes(aProd)
 Return aRet
 
 // {{cod, aPesoBrutoUnid, aPesoLiqUnid, aVolumesUnid, aEspecies}} dos pedidos
-// emitidos desde dDe com UM produto so (fora residuo e x923) e peso bruto
+// emitidos desde dDe com UM produto so (fora residuo, x923 e, desde 2026-12-06a,
+// as linhas de servico/sem estoque) e peso bruto
 // lancado: peso e volumes do pedido divididos pela quantidade vendida
 Static Function ProdHistorico(dDe)
    Local aRet   := {}
@@ -1919,11 +1942,14 @@ Static Function ProdHistorico(dDe)
       "FROM " + RetSqlName("SC5") + " SC5 " + ;
       "INNER JOIN " + RetSqlName("SC6") + " SC6 ON SC6.C6_FILIAL = SC5.C5_FILIAL AND SC6.C6_NUM = SC5.C5_NUM AND SC6.D_E_L_E_T_ = ' ' " + ;
       "AND SC6.C6_BLQ <> 'R' AND SUBSTR(SC6.C6_CF, 2, 3) <> '923' " + ;
+      "LEFT JOIN " + RetSqlName("SF4") + " SF4 ON SF4.F4_FILIAL = ? AND SF4.F4_CODIGO = SC6.C6_TES AND SF4.D_E_L_E_T_ = ' ' " + ;
       "WHERE SC5.C5_FILIAL = ? AND SC5.D_E_L_E_T_ = ' ' AND SC5.C5_EMISSAO >= ? AND SC5.C5_PBRUTO > 0 " + ;
+      "AND ( ( SC5.C5_TIPO = 'N' AND SF4.F4_TIPO = 'S' AND SF4.F4_ESTOQUE = 'S' ) OR SC6.C6_TES IN (" + LG_TES_INCLUI + ") ) " + ;
       "GROUP BY SC5.C5_NUM HAVING COUNT(DISTINCT SC6.C6_PRODUTO) = 1"
    oStmt := FWExecStatement():New(cQuery)
-   oStmt:SetString(1, FWxFilial("SC5"))
-   oStmt:SetString(2, DToS(dDe))
+   oStmt:SetString(1, FWxFilial("SF4"))
+   oStmt:SetString(2, FWxFilial("SC5"))
+   oStmt:SetString(3, DToS(dDe))
    cAl := oStmt:OpenAlias(GetNextAlias())
    If !Empty(cAl) .and. Select(cAl) > 0
       Do While !(cAl)->(Eof())
@@ -2788,7 +2814,8 @@ Static Function Digitos(cTxt)
 Return cRet
 
 // {{C5_NUM, achadoPor}, ...}, mais novos primeiro, ate LG_RAST_MAX.
-// lMais = passou do limite. Pedido so de remessa por conta e ordem (x923) fica fora.
+// lMais = passou do limite. Pedido so de remessa por conta e ordem (x923) fica fora,
+// e (2026-12-06a) pedido sem item que a logistica acompanha (ver o cabecalho).
 Static Function LocalizaPedidos(cQ, cTipo, lMais, cAlAberto)
    Local aRet   := {}
    Local aBinds := {}
@@ -2832,10 +2859,21 @@ Static Function LocalizaPedidos(cQ, cTipo, lMais, cAlAberto)
    EndIf
    cQuery += "WHERE SC5.C5_FILIAL = ? AND SC5.D_E_L_E_T_ = ' ' "
    aAdd(aBinds, FWxFilial("SC5"))
-   // remessa por conta e ordem (x923): fora, como na tela da logistica
+   // remessa por conta e ordem (x923): fora, como na tela da logistica.
+   // 2026-12-06a: e so pedido que a logistica acompanha (TES com estoque em
+   // pedido normal, TES 610 ou envio lancado), com ou sem NF; devolucao sempre
    cQuery += "  AND EXISTS (SELECT 1 FROM " + RetSqlName("SC6") + " IT "
+   cQuery += "               LEFT JOIN " + RetSqlName("SF4") + " TF ON TF.F4_FILIAL = '" + FWxFilial("SF4") + "' "
+   cQuery += "                    AND TF.F4_CODIGO = IT.C6_TES AND TF.D_E_L_E_T_ = ' ' "
    cQuery += "               WHERE IT.C6_FILIAL = SC5.C5_FILIAL AND IT.C6_NUM = SC5.C5_NUM "
-   cQuery += "                 AND SUBSTR(IT.C6_CF, 2, 3) <> '923' AND IT.D_E_L_E_T_ = ' ') "
+   cQuery += "                 AND SUBSTR(IT.C6_CF, 2, 3) <> '923' AND IT.D_E_L_E_T_ = ' ' "
+   cQuery += "                 AND ( SC5.C5_TIPO = 'D' "
+   cQuery += "                    OR ( SC5.C5_TIPO = 'N' AND TF.F4_TIPO = 'S' AND TF.F4_ESTOQUE = 'S' ) "
+   cQuery += "                    OR IT.C6_TES IN (" + LG_TES_INCLUI + ") "
+   If "|C5_ZDTENV|" $ ColunasExistentes()
+      cQuery += "                    OR SC5.C5_ZDTENV <> ' ' "
+   EndIf
+   cQuery += "                     ) ) "
    If cTipo == "pedido_nf"
       cQuery += "  AND ( SC5.C5_NUM = ? "
       aAdd(aBinds, cNum)
@@ -3242,6 +3280,7 @@ Static Function ConsultaPedidos(dDe, dAte, aLista, aFalta, cEtapa, cAlAberto)
    cQuery += "       SC6.C6_ITEM AS ITEM, SC6.C6_PRODUTO AS PRODUTO, SC6.C6_DESCRI AS DESCRI, "
    cQuery += "       SC6.C6_QTDVEN AS QTDVEN, SC6.C6_QTDENT AS QTDENT, SC6.C6_VALOR AS VALOR, "
    cQuery += "       SC6.C6_TES AS TES, SF4.F4_TEXTO AS DESCTES, SC6.C6_NOTA AS NOTA, SC6.C6_SERIE AS SERIE, "
+   cQuery += "       SF4.F4_TIPO AS TESTIPO, SF4.F4_ESTOQUE AS TESEST, "
    cQuery += "       SC6.C6_BLQ AS BLQ, SC6.C6_CF AS CF, "
    cQuery += "       SF2.F2_EMISSAO AS DTFAT, SF2.F2_TRANSP AS NFTRANSP "
    cQuery += "FROM " + RetSqlName("SC6") + " SC6 "
@@ -3391,6 +3430,9 @@ Static Function ConsultaPedidos(dDe, dAte, aLista, aFalta, cEtapa, cAlAberto)
       jIt["valor"]       := Round(NNum((cAlias)->VALOR), 2)
       jIt["tes"]         := AllTrim(SStr((cAlias)->TES))
       jIt["descTes"]     := TxtOut((cAlias)->DESCTES)
+      // movimenta estoque (2026-12-06a): servico e simples faturamento nao
+      jIt["movEstoque"]  := (AllTrim(SStr((cAlias)->TESTIPO)) == "S" .and. AllTrim(SStr((cAlias)->TESEST)) == "S") .or. ;
+         ("'" + AllTrim(SStr((cAlias)->TES)) + "'") $ LG_TES_INCLUI
       jIt["nota"]        := cNota
       jIt["serie"]       := IIf(Empty(cNota), "", AllTrim(SStr((cAlias)->SERIE)))
       jIt["dataFat"]     := IIf(Empty(cNota), "", IsoOut((cAlias)->DTFAT))
