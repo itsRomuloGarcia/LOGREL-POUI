@@ -2,7 +2,7 @@ import * as G from './graficos';
 import { autoMapa, baixar, celulaCsv, dataIso, Destino, DESTINOS, DESTINOS_IMP, lerArquivo, lerTabela, numBR, numPedido, opcaoDe, semValor, simNao } from './importar';
 import { AbaXlsx, baixar as baixarXlsx, gerarXlsx } from './xlsx';
 import { ApiProdutos, Produtos } from './produtos';
-import { Custo, CustoEdicao, EnvioEdicao, EventoJamef, HistLinha, ItemPedido, JamefResposta, LocalJamef, LogResposta, Opcao, Pedido, PedidoEdicao, RastreamentoJamef } from './log.service';
+import { AcaoJamef, Custo, CustoEdicao, EntregaJamef, EnvioEdicao, EventoJamef, HistLinha, ItemPedido, JamefResposta, LocalJamef, LogResposta, Opcao, Pedido, PedidoEdicao, RastreamentoJamef, VerifLote } from './log.service';
 
 // Tela Logistica (pedidos de entrega): Quadros (previstos, faturados, enviados,
 // entregues), Lista completa (um item por linha, com exportacao) e Indicadores.
@@ -28,6 +28,9 @@ export interface Api {
   buscarPedidos(pedidos: string[]): Promise<Pedido[]>;
   /** Eventos da Jamef para uma NF (rota /rastreio/jamef, a mesma do LOGRASTRO) */
   jamef(pedido: string, nf: string, serie: string): Promise<JamefResposta>;
+  /** Entregas da Jamef (API >= 2026-12-06b): um lote da verificacao e a acao da logistica */
+  verificarJamef?: (cursor: string, totais: { consultas: number; entregas: number }) => Promise<VerifLote>;
+  acaoJamef?: (d: AcaoJamef) => Promise<Pedido>;
   mensagemErro(e: unknown): string;
   diagnostico(): Promise<string>;
   fechar: (() => void) | null;
@@ -392,6 +395,8 @@ interface Reg {
   pend: Pend[];
   /** Envios parciais (25/11/2026): 1o envio (SC5) + um por NF seguinte; [] = pedido de uma NF so */
   envs: Env[];
+  /** NFs que a Jamef informou como entregues e a logistica ainda nao confirmou (06/12/2026) */
+  jm: EntregaJamef[];
   qtd: number;
   valor: number;
   parcial: boolean;
@@ -584,6 +589,9 @@ export class Painel {
   private salvandoEnvio = -1;
   /** Consulta da Jamef em andamento (so a ultima desenha) */
   private seqJamef = 0;
+  /** Entregas da Jamef (06/12/2026): verificacao em andamento (lotes) e a janela de confirmar/descartar */
+  private jmVer: { parar: boolean; cursor: string; consultas: number; entregas: number; emTransito: number; semDados: number; total: number; erros: string[] } | null = null;
+  private jmAcao: { acao: 'confirmar' | 'descartar'; recno: number; nf: string; serie: string; gravando: boolean } | null = null;
   /** NFs "junto com o 1o envio" que o usuario abriu para registrar um envio separado */
   private readonly separar = new Set<string>();
   /** janela do Exportar XLSX (aberta) */
@@ -887,6 +895,7 @@ export class Painel {
       prazo: prazoM,
       atraso: atrasoM,
       envs,
+      jm: p.entregaJamef || [],
       cobrado: (p.frete || 0) + (p.freteNaoDestacado || 0),
       custo: cus ? cus.reduce((s, c) => s + (c.valor || 0), 0) : (p.valorCte || 0) + (p.valorCteReentrega || 0),
       nDiv: abertos.length,
@@ -1309,6 +1318,7 @@ export class Painel {
     const faixa = cardAtivo ? `Mostrando só os ${n0(nAtivo)} pedido${nAtivo === 1 ? '' : 's'}: ${cardAtivo.r.toLowerCase()}.${cardAtivo.id === 'pend' ? ' Em cada quadro, o filtro escolhe qual informação.' : ''}` : '';
     return `<div class="resumo">${kpis}</div>
       ${faixa ? `<p class="filtro-ativo" role="status"><span>${esc(faixa)}</span><button type="button" class="btn-txt" data-acao="filtro-global" data-valor="">Mostrar todos</button></p>` : ''}
+      ${this.painelJamef(regs)}
       <div class="quadros">${cols.join('')}</div>`;
   }
 
@@ -1329,6 +1339,8 @@ export class Painel {
       { id: 'fatpar', r: 'Faturados parados', s: 'com NF há mais de 2 dias, sem envio', f: (r) => r.et === 'fat' && !!r.p.dataFaturamento && dias(dt(r.p.dataFaturamento) as Date, this.hoje) > DIAS_FAT_PARADO, crit: true },
       { id: 'semprev', r: 'Sem previsão de entrega', s: 'enviados sem a data da transportadora', f: (r) => r.et === 'env' && r.prazo === 'semprev', crit: false },
     ];
+    // a Jamef informou a entrega e a logistica ainda nao confirmou (06/12/2026)
+    if (this.jamefOn) out.splice(1, 0, { id: 'jamef', r: 'Entregues na Jamef', s: 'a Jamef informou a entrega · falta confirmar', f: (r) => r.jm.length > 0, crit: true });
     if (!PARA_NFE.every((k) => this.faltando.has(CAMPO[k])))
       out.push({ id: 'nfe', r: 'Sem dados para a NF-e', s: 'sem NF e falta espécie, peso líquido ou bruto', f: (r) => this.faltaNfe(r.p).length > 0, crit: true });
     out.push({ id: 'aguarda', r: 'Aguardando reenvio', s: 'voltaram e ainda sem o pedido do reenvio', f: (r) => r.et === 'ret' && !r.p.pedidoReenvio, crit: true });
@@ -1398,6 +1410,7 @@ export class Painel {
     if (p.tipoMaterial) pills.push(`<span class="pill mat">${esc(this.txtOp('tipoMaterial', p.tipoMaterial))}</span>`);
     if (r.prazo && r.prazo !== 'noprazo') pills.push(this.pillPrazo(r, true));
     if (p.reentrega === 'SIM') pills.push(`<span class="pill reent">Reentrega</span>`);
+    if (r.jm.length) pills.push(this.pillJm(r));
     if (r.parcial) pills.push(`<span class="pill semprev">NF parcial</span>`);
     if (r.envs.length) {
       // NF que saiu junto com o 1o envio nao conta como envio a parte
@@ -1674,6 +1687,7 @@ export class Painel {
         ${kpi('Em trânsito', n0(transito.length), `${n0(transito.reduce((s, r) => s + r.qtd, 0))} un enviadas e sem entrega`, false, 'ent-hoje')}
         ${kpi('Sem previsão', n0(semPrev.length), 'enviados sem a data da transportadora', semPrev.length > 0, 'ent-sem')}
       </div>
+      ${this.painelJamef(regs)}
       <section class="painel">
         <header><h2>Entregas por dia</h2><p>Pedidos enviados e ainda sem entrega, no dia da previsão da transportadora (C5_ZDTPREV). Arraste o cartão para outro dia para mudar a previsão. "Entregue" grava a data de entrega de hoje (a nova data, quando houve reentrega). Os entregues hoje aparecem marcados na coluna de hoje. Clique no cartão para abrir o pedido.</p></header>
         <div class="kb-quadro">${cols}</div>
@@ -1696,6 +1710,7 @@ export class Painel {
     const pills: string[] = [];
     if (!entregue && r.prazo && r.prazo !== 'noprazo') pills.push(this.pillPrazo(r, true));
     if (p.reentrega === 'SIM') pills.push('<span class="pill reent">Reentrega</span>');
+    if (r.jm.length) pills.push(this.pillJm(r));
     if (p.indicador) pills.push(`<span class="pill semprev">${esc(this.txtOp('indicador', p.indicador))}</span>`);
     let linha = '';
     let botao = '';
@@ -1795,6 +1810,231 @@ export class Painel {
         </div>`;
       })
       .join('')}${fora ? '<p class="nota">O DANFE abre a rotina da SPEDNFE e só funciona com a tela aberta pelo menu do Protheus.</p>' : ''}</div>`;
+  }
+
+  // ---------- Entregues na Jamef (06/12/2026, pedido do usuario) ----------
+  // A verificacao (JAMEFENT: Schedule na producao; "Verificar agora" daqui) NAO
+  // grava a data de entrega: a NF entra neste card e so sai com uma acao da
+  // logistica (confirmar ou descartar) ou com a entrega lancada no pedido.
+
+  /** API com a verificacao (JAMEFENT e JAMEFAPI compilados, ZLH com o ZLH_OBS) */
+  private get jamefOn(): boolean {
+    return !!this.resp?.jamefVerif?.ativo && !!this.api.acaoJamef;
+  }
+
+  /** Datas do envio da NF: 1o envio nos campos do pedido; os seguintes no envio da NF */
+  private envioJm(r: Reg, e: EntregaJamef): { envio: string; previsao: string } {
+    if (e.principal) return { envio: r.p.dataEnvio || '', previsao: r.p.dataPrevisao || '' };
+    const v = (r.p.envios || []).find((x) => x.nf === e.nf && x.serie === e.serie);
+    return { envio: v?.dataEnvio || '', previsao: v?.dataPrevisao || '' };
+  }
+
+  private pillJm(r: Reg): string {
+    const e = r.jm[0];
+    const tit = `A Jamef informou a entrega${r.jm.length > 1 ? ` de ${r.jm.length} NFs` : ''} em ${fmt(e.data)}${e.hora ? ` às ${e.hora}` : ''}: falta a logística confirmar`;
+    return `<span class="pill jm" title="${esc(tit)}">Jamef: entregue ${fmtCurto(e.data)}</span>`;
+  }
+
+  /** Card dos Quadros e das Entregas: as NFs para confirmar e a verificacao */
+  private painelJamef(regs: Reg[]): string {
+    if (!this.jamefOn) return '';
+    const jv = this.resp?.jamefVerif;
+    const v = this.jmVer;
+    const linhas = regs
+      .flatMap((r) => r.jm.map((e) => ({ r, e })))
+      .sort((a, b) => (a.e.data + a.e.hora).localeCompare(b.e.data + b.e.hora) || a.r.p.pedido.localeCompare(b.r.p.pedido));
+    const agora = new Date();
+    const agoraTxt = `${iso(agora)} ${String(agora.getHours()).padStart(2, '0')}:${String(agora.getMinutes()).padStart(2, '0')}`;
+    const libera = jv?.liberaEm && jv.liberaEm > agoraTxt ? jv.liberaEm.slice(11, 16) : '';
+    const quando = (s: string) => `${fmt(s)} às ${s.slice(11, 16)}`;
+    const ult = jv?.ultimaEm
+      ? `Última verificação: ${quando(jv.ultimaEm)}${jv.ultimaOrigem === '4' ? ' (automática)' : jv.ultimaPor ? ` · ${esc(jv.ultimaPor)}` : ''}`
+      : 'Nenhuma verificação nos últimos 30 dias';
+    const botao = v
+      ? `<button type="button" class="btn" data-acao="jm-parar" ${v.parar ? 'disabled' : ''}>${v.parar ? 'Parando…' : 'Parar'}</button>`
+      : `<button type="button" class="btn" data-acao="jm-verificar" ${libera ? `disabled title="A próxima verificação pela tela fica liberada às ${libera}"` : 'title="Consulta na Jamef os envios ainda sem entrega (uma nota a cada 2 segundos)"'}>Verificar agora</button>`;
+    const prog = v
+      ? `<p class="jm-prog" role="status">Consultando a Jamef… ${v.total ? `${n0(Math.min(v.consultas, v.total))} de ${n0(v.total)} notas` : 'montando a lista'}${v.entregas ? ` · <b>${n0(v.entregas)} entrega${v.entregas === 1 ? '' : 's'} encontrada${v.entregas === 1 ? '' : 's'}</b>` : ''}${v.parar ? ' · parando depois deste lote' : ''}. Pode continuar usando a tela.</p>`
+      : '';
+    const corpo = linhas.length
+      ? `<div class="tabela-wrap"><table class="jm-tab"><thead><tr><th>Pedido</th><th>Cliente</th><th>Destino</th><th>NF</th><th>Envio</th><th>Previsão</th><th>Entregue (Jamef)</th><th></th></tr></thead><tbody>${linhas.map(({ r, e }) => this.linhaJm(r, e)).join('')}</tbody></table></div>`
+      : '<p class="muted">Nenhuma entrega aguardando confirmação.</p>';
+    return `<section class="painel jm-card" id="jm-card" aria-label="Entregues na Jamef">
+      <header><h2>Entregues na Jamef: confirmar <span class="jm-n">${n0(linhas.length)}</span></h2><p>A Jamef informou a entrega destas notas. A data só vai para o pedido quando a logística confirma; descarte se a informação não estiver certa.</p>
+        <div class="jm-ver"><span class="muted">${ult}${!v && libera ? ` · próxima pela tela às ${libera}` : ''}</span>${botao}</div></header>
+      <div class="corpo">${prog}${corpo}</div>
+    </section>`;
+  }
+
+  private linhaJm(r: Reg, e: EntregaJamef): string {
+    const p = r.p;
+    const d = this.envioJm(r, e);
+    const antes = d.envio && e.data && e.data < d.envio ? ' <span class="pill atrasado" title="A data informada pela Jamef é anterior ao envio registrado">antes do envio</span>' : '';
+    const dep = d.previsao && e.data && e.data > d.previsao ? dias(dt(d.previsao) as Date, dt(e.data) as Date) : 0;
+    const atr = dep > 0 ? ` <span class="pill semprev" title="Previsão ${fmt(d.previsao)}">${dep} d depois da previsão</span>` : '';
+    const at = (acao: string) => `data-jm-acao="${acao}" data-rec="${p.recno}" data-jm-nf="${esc(e.nf)}" data-jm-serie="${esc(e.serie)}" data-pedido="${esc(p.pedido)}"`;
+    return `<tr data-ped="${p.recno}" title="Clique para abrir o pedido">
+      <td><b class="mono">${esc(p.pedido)}</b>${e.principal && p.reentrega === 'SIM' ? ' <span class="pill reent">Reentrega</span>' : ''}</td>
+      <td>${esc(p.fantasia || p.nome || '')}</td>
+      <td>${esc([p.cidade, p.uf].filter(Boolean).join('/'))}</td>
+      <td><span class="mono">${esc(nfCurta(e.nf))}${e.serie ? `/${esc(e.serie)}` : ''}</span>${e.principal ? '' : ' <span class="muted">envio seguinte</span>'}</td>
+      <td>${fmt(d.envio) || '–'}</td>
+      <td>${fmt(d.previsao) || '–'}</td>
+      <td><b>${fmt(e.data)}</b>${e.hora ? ` ${esc(e.hora)}` : ''}${antes}${atr}</td>
+      <td><div class="jm-bts"><button type="button" class="btn pri" ${at('confirmar')}>Confirmar</button><button type="button" class="btn" ${at('ver')}>Ver na Jamef</button><button type="button" class="btn-txt" ${at('descartar')}>Descartar</button></div></td>
+    </tr>`;
+  }
+
+  /** "Verificar agora": lotes de ~15 notas (2 s cada) ate o fim, sem travar a tela */
+  private async verificarJamef(): Promise<void> {
+    if (this.jmVer || !this.api.verificarJamef) return;
+    const v = { parar: false, cursor: '', consultas: 0, entregas: 0, emTransito: 0, semDados: 0, total: 0, erros: [] as string[] };
+    this.jmVer = v;
+    this.desenhar();
+    let msg = '';
+    let erro = false;
+    let recarregar = false;
+    const pl = (n: number, um: string, varios: string) => `${n0(n)} ${n === 1 ? um : varios}`;
+    try {
+      for (;;) {
+        const r = await this.api.verificarJamef(v.cursor, { consultas: v.consultas, entregas: v.entregas });
+        if (!r.ok) {
+          ({ msg, erro } = this.msgVerif(r));
+          if (r.liberaEm && this.resp?.jamefVerif) this.resp.jamefVerif.liberaEm = r.liberaEm;
+          break;
+        }
+        if (!v.cursor) v.total = r.candidatos;
+        v.consultas += r.consultas;
+        v.entregas += r.entregas;
+        v.emTransito += r.emTransito;
+        v.semDados += r.semDados;
+        v.erros.push(...(r.erros || []));
+        if (r.entregas) recarregar = true;
+        if (r.fim) {
+          recarregar = true;
+          msg = !v.total
+            ? 'Verificação concluída: nenhum envio da Jamef aguardando entrega.'
+            : `Verificação concluída: ${pl(v.consultas, 'nota consultada', 'notas consultadas')} na Jamef, ${v.entregas ? pl(v.entregas, 'entrega nova', 'entregas novas') + ' para confirmar' : 'nenhuma entrega nova'}${v.emTransito ? `, ${pl(v.emTransito, 'ainda em transporte', 'ainda em transporte')}` : ''}.`;
+          break;
+        }
+        if (r.parou) {
+          msg = /429/.test(r.parou) ? 'A Jamef pediu uma pausa nas consultas. Tente de novo em alguns minutos.' : 'A Jamef não respondeu (3 falhas seguidas). Tente de novo mais tarde.';
+          erro = true;
+          break;
+        }
+        if (v.parar) {
+          msg = `Verificação interrompida: ${pl(v.consultas, 'nota consultada', 'notas consultadas')}, ${v.entregas ? pl(v.entregas, 'entrega nova', 'entregas novas') : 'nenhuma entrega nova'}.`;
+          break;
+        }
+        v.cursor = r.cursor;
+        this.desenhar();
+      }
+    } catch (e) {
+      msg = `A verificação falhou: ${this.api.mensagemErro(e)}`;
+      erro = true;
+    }
+    if (v.erros.length) {
+      msg += ` ${pl(v.erros.length, 'nota não pôde ser consultada', 'notas não puderam ser consultadas')}.`;
+      console.warn('Verificação da Jamef:', v.erros);
+    }
+    this.jmVer = null;
+    this.aviso(msg, erro);
+    if (recarregar) this.consultar();
+    else this.desenhar();
+  }
+
+  private msgVerif(r: VerifLote): { msg: string; erro: boolean } {
+    const h = (r.liberaEm || '').slice(11, 16);
+    if (r.codigo === 'INTERVALO') return { msg: `A última verificação foi há pouco. A próxima pela tela fica liberada ${h ? `às ${h}` : 'daqui a pouco'}.`, erro: false };
+    if (r.codigo === 'EM_USO') return { msg: 'Outra verificação está rodando agora (de outra pessoa ou a automática). Tente de novo em alguns minutos.', erro: false };
+    if (r.codigo === 'SEM_TRANSP') return { msg: 'Nenhuma transportadora Jamef cadastrada: não há o que verificar.', erro: true };
+    return { msg: `Não foi possível verificar: ${r.mensagem || r.codigo}`, erro: true };
+  }
+
+  /** Janela de confirmar (data editavel, comeca na da Jamef) ou descartar (motivo) */
+  private abrirJmAcao(acao: 'confirmar' | 'descartar', recno: number, nf: string, serie: string): void {
+    const r = this.reg(recno);
+    const e = r?.jm.find((x) => x.nf === nf && x.serie === serie);
+    if (!r || !e) return;
+    const p = r.p;
+    const d = this.envioJm(r, e);
+    const hj = iso(this.hoje);
+    const jamef = `<b>${fmt(e.data)}${e.hora ? ` às ${esc(e.hora)}` : ''}</b>${e.evento ? ` <span class="muted">(${esc(statusJm(e.evento))})</span>` : ''}`;
+    const id = `Pedido ${esc(p.pedido)} · NF ${esc(nfCurta(nf))}${serie ? ` série ${esc(serie)}` : ''} · ${esc(p.fantasia || p.nome || '')}`;
+    const titulo = acao === 'confirmar' ? 'Confirmar a entrega' : 'Descartar a entrega informada pela Jamef';
+    let corpo = `<p class="inteiro">A Jamef informou a entrega em ${jamef}.</p>`;
+    let pe = '<button type="button" class="btn" data-acao="fechar-modal">Cancelar</button>';
+    if (acao === 'confirmar') {
+      const onde = !e.principal ? `Grava a data de entrega do envio da NF ${esc(nfCurta(nf))}.` : p.reentrega === 'SIM' ? 'O pedido teve reentrega: grava a <b>nova data de entrega</b>.' : 'Grava a data de entrega do pedido.';
+      corpo += `<div class="campo"><label for="jm-data">Data de entrega</label><input id="jm-data" type="date" value="${esc(e.data && e.data <= hj ? e.data : hj)}" ${d.envio ? `min="${esc(d.envio)}"` : ''} max="${hj}"></div>
+        <p class="nota inteiro">${onde} Mude a data se a entrega foi em outro dia. A nota sai do quadro "Entregues na Jamef".</p>`;
+      pe += '<button type="button" class="btn pri" data-acao="jm-gravar">Confirmar entrega</button>';
+    } else {
+      corpo += `<p class="nota inteiro">Descarte quando a informação não estiver certa. A nota sai do quadro e não volta nas próximas verificações; a data de entrega continua sendo lançada no pedido, como antes.</p>
+        <div class="campo inteiro"><label for="jm-motivo">Motivo</label><textarea id="jm-motivo" rows="3" maxlength="200" placeholder="Ex.: a Jamef entregou só parte dos volumes"></textarea></div>`;
+      pe += '<button type="button" class="btn perigo" data-acao="jm-gravar">Descartar</button>';
+    }
+    corpo += '<p class="nota erro inteiro" id="jm-erro" role="alert" hidden></p>';
+    this.jmAcao = { acao, recno, nf, serie, gravando: false };
+    this.el.camada.querySelectorAll('.modal, .fundo-modal').forEach((m) => m.remove());
+    this.el.camada.insertAdjacentHTML(
+      'beforeend',
+      `<div class="fundo fundo-modal" data-acao="fechar-modal"></div><div class="modal jm-acao" role="dialog" aria-modal="true" aria-label="${esc(titulo)}"><header><h2>${esc(titulo)}</h2><p>${id}</p></header><div class="corpo">${corpo}</div><footer>${pe}</footer></div>`,
+    );
+    (this.el.camada.querySelector(acao === 'confirmar' ? '#jm-data' : '#jm-motivo') as HTMLElement | null)?.focus();
+  }
+
+  private async gravarJm(): Promise<void> {
+    const a = this.jmAcao;
+    const modal = this.el.camada.querySelector('.modal.jm-acao') as HTMLElement | null;
+    if (!a || a.gravando || !modal || !this.api.acaoJamef) return;
+    const r = this.reg(a.recno);
+    const e = r?.jm.find((x) => x.nf === a.nf && x.serie === a.serie);
+    if (!r || !e) return;
+    const erro = (m: string) => {
+      const x = modal.querySelector('#jm-erro') as HTMLElement | null;
+      if (x) {
+        x.textContent = m;
+        x.hidden = !m;
+      }
+    };
+    const corpo: AcaoJamef = { recno: a.recno, nf: a.nf, serie: a.serie, acao: a.acao };
+    if (a.acao === 'confirmar') {
+      const data = (modal.querySelector('#jm-data') as HTMLInputElement).value;
+      const env = this.envioJm(r, e).envio;
+      if (!data) return erro('Informe a data de entrega.');
+      if (data > iso(this.hoje)) return erro('A data de entrega não pode ser depois de hoje.');
+      if (env && data < env) return erro(`A entrega não pode ser antes do envio (${fmt(env)}).`);
+      corpo.data = data;
+    } else {
+      const m = (modal.querySelector('#jm-motivo') as HTMLTextAreaElement).value.replace(/\s+/g, ' ').trim();
+      if (!m) return erro('Informe o motivo do descarte.');
+      corpo.motivo = m;
+    }
+    erro('');
+    a.gravando = true;
+    const bts = modal.querySelectorAll<HTMLButtonElement>('footer button');
+    const bt = modal.querySelector('[data-acao="jm-gravar"]') as HTMLButtonElement | null;
+    const txtBt = bt?.textContent || '';
+    bts.forEach((b) => (b.disabled = true));
+    if (bt) bt.textContent = 'Gravando…';
+    try {
+      const novo = await this.api.acaoJamef(corpo);
+      if (novo && novo.pedido) {
+        const i = this.regs.findIndex((x) => x.p.recno === a.recno);
+        if (i >= 0) this.regs[i] = this.montar(novo);
+      }
+      this.jmAcao = null;
+      this.fecharModal();
+      const txt = a.acao === 'confirmar' ? `Pedido ${r.p.pedido}: entrega de ${fmt(corpo.data || '')} confirmada.` : `Pedido ${r.p.pedido}: entrega informada pela Jamef descartada.`;
+      this.aviso(novo?.avisoHistorico ? `${txt} ${novo.avisoHistorico}` : txt, !!novo?.avisoHistorico);
+      this.desenhar();
+    } catch (err) {
+      a.gravando = false;
+      bts.forEach((b) => (b.disabled = false));
+      if (bt) bt.textContent = txtBt;
+      erro(this.api.mensagemErro(err));
+    }
   }
 
   // ---------- Rastreio na Jamef (03/12/2026, pedido do usuario: "igual a LOGRASTRO") ----------
@@ -3045,13 +3285,15 @@ export class Painel {
     if (!h.linhas) return '<p class="muted">Carregando…</p>';
     if (!h.linhas.length) return '<p class="muted">Nenhuma alteração registrada ainda. O histórico começa a partir da criação da tabela (alterações feitas pela tela e pela importação).</p>';
     const campoSC5 = Object.fromEntries(Object.entries(CAMPO).map(([k, c]) => [c, k])) as Record<string, keyof PedidoEdicao>;
-    const ORIGEM: Record<string, string> = { '2': 'Importação', '3': 'Carga inicial' };
+    const ORIGEM: Record<string, string> = { '2': 'Importação', '3': 'Carga inicial', '4': 'Jamef automático' };
     const val = (s: string) => (s ? esc(s) : '<span class="muted">(vazio)</span>');
     return `<ul class="hist">${h.linhas
       .map((l) => {
         const quem = `${fmt(l.data)} ${esc(l.hora.slice(0, 5))} · ${esc(l.usuario || l.codUsuario || '?')}${ORIGEM[l.origem] ? ` <span class="pill semprev">${ORIGEM[l.origem]}</span>` : ''}`;
         let o = '';
-        if (l.item && l.campo === 'ZLC') o = l.acao === 'E' ? `<b>Cobrança ${esc(l.item)} excluída</b> · ${val(l.de)}` : `<b>Cobrança ${esc(l.item)} incluída</b> · ${val(l.para)}`;
+        // entregas da Jamef (06/12/2026): o texto ja diz tudo (informada, confirmada, descartada)
+        if (l.campo === 'JMENT') o = `<b>Entrega na Jamef</b> · ${val(l.para)}`;
+        else if (l.item && l.campo === 'ZLC') o = l.acao === 'E' ? `<b>Cobrança ${esc(l.item)} excluída</b> · ${val(l.de)}` : `<b>Cobrança ${esc(l.item)} incluída</b> · ${val(l.para)}`;
         else {
           const rot = l.item ? `Cobrança ${esc(l.item)} · ${esc(ROTULO_CUSTO[l.campo] || l.titulo)}` : esc(campoSC5[l.campo] ? this.rotulo(campoSC5[l.campo]) : l.titulo || l.campo);
           o = `<b>${rot}</b>: ${val(l.de)} → ${val(l.para)}`;
@@ -3398,7 +3640,8 @@ export class Painel {
     });
   }
   private fecharModal(): void {
-    if (this.imp?.etapa === 'gravando') return;
+    if (this.imp?.etapa === 'gravando' || this.jmAcao?.gravando) return;
+    this.jmAcao = null;
     this.imp = null;
     this.xl = null;
     this.el.camada.querySelectorAll('.modal, .fundo-modal').forEach((x) => x.remove());
@@ -3801,6 +4044,17 @@ export class Painel {
         void this.abrirJamef(jm.dataset['pedido'] || '', jm.dataset['jamef'] || '', jm.dataset['serie'] || '');
         return;
       }
+      // card "Entregues na Jamef": confirmar, descartar ou ver os eventos (06/12/2026)
+      const jma = t.closest('[data-jm-acao]') as HTMLElement | null;
+      if (jma) {
+        ev.stopPropagation();
+        const acao = jma.dataset['jmAcao'];
+        const jnf = jma.dataset['jmNf'] || '';
+        const jse = jma.dataset['jmSerie'] || '';
+        if (acao === 'ver') void this.abrirJamef(jma.dataset['pedido'] || '', jnf, jse);
+        else this.abrirJmAcao(acao === 'descartar' ? 'descartar' : 'confirmar', Number(jma.dataset['rec']), jnf, jse);
+        return;
+      }
       const nf = t.closest('[data-nf]') as HTMLElement | null;
       if (nf) {
         ev.stopPropagation();
@@ -3857,6 +4111,13 @@ export class Painel {
         else if (a === 'sair') this.api.fechar?.();
         else if (a === 'fechar') this.fecharComConfirmacao();
         else if (a === 'fechar-modal') this.fecharModal();
+        else if (a === 'jm-verificar') void this.verificarJamef();
+        else if (a === 'jm-parar') {
+          if (this.jmVer) {
+            this.jmVer.parar = true;
+            this.desenhar();
+          }
+        } else if (a === 'jm-gravar') void this.gravarJm();
         else if (a === 'salvar') void this.salvar();
         else if (a === 'custos') this.custosAbertos = !(this.el.camada.querySelector('#lg-custos-d') as HTMLDetailsElement | null)?.open;
         else if (a === 'envio-salvar') void this.salvarEnvio(Number(ac.dataset['env']));

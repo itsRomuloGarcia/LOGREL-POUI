@@ -205,6 +205,72 @@ export interface Pedido {
   /** Envios parciais (API >= 2026-11-25a): a NF do 1o envio (campos da SC5) e os envios das outras NFs */
   nfPrincipal?: string;
   envios?: EnvioNf[];
+  /** NFs que a Jamef informou como entregues e a logistica ainda nao confirmou nem descartou (API >= 2026-12-06b) */
+  entregaJamef?: EntregaJamef[];
+}
+
+/** NF do card "Entregues na Jamef" (linha JMENT "D" da ZLH, gravada pelo JAMEFENT) */
+export interface EntregaJamef {
+  nf: string;
+  serie: string;
+  /** entrega informada pela Jamef (AAAA-MM-DD) e a hora (HH:MM, pode vir vazia) */
+  data: string;
+  hora: string;
+  /** texto do evento na Jamef (ENTREGA REALIZADA NORMALMENTE...) */
+  evento: string;
+  /** quando a verificacao achou (AAAA-MM-DD HH:MM) */
+  detectadoEm: string;
+  /** NF do 1o envio (campos da SC5); senao, envio seguinte (ZLE) */
+  principal: boolean;
+}
+
+/** Situacao da verificacao das entregas da Jamef (GET, API >= 2026-12-06b) */
+export interface JamefVerif {
+  /** JAMEFENT e JAMEFAPI compilados e a ZLH com o ZLH_OBS */
+  ativo: boolean;
+  /** minutos entre verificacoes pela tela */
+  intervalo?: number;
+  /** envios dos ultimos N dias entram */
+  dias?: number;
+  /** ultima verificacao concluida (AAAA-MM-DD HH:MM), quem e o resumo; 4 = Schedule */
+  ultimaEm?: string;
+  ultimaPor?: string;
+  ultimaResumo?: string;
+  ultimaOrigem?: string;
+  /** antes disso a tela nao pode verificar de novo (AAAA-MM-DD HH:MM); '' = liberado */
+  liberaEm?: string;
+}
+
+/** Resposta de um lote da rota POST /logistica/jamef/verificar */
+export interface VerifLote {
+  versao?: string;
+  ok: boolean;
+  /** INTERVALO, EM_USO, SEM_JAMEF, SEM_ZLH, SEM_CAMPOS, SEM_TRANSP, ERRO */
+  codigo: string;
+  mensagem: string;
+  /** envios ainda a consultar no inicio deste lote */
+  candidatos: number;
+  consultas: number;
+  entregas: number;
+  emTransito: number;
+  semDados: number;
+  erros: string[];
+  detectadas: { pedido: string; nf: string; serie: string; data: string; hora: string }[];
+  /** '' no fim; senao, mandar no proximo lote */
+  cursor: string;
+  fim: boolean;
+  parou: string;
+  liberaEm: string;
+}
+
+/** Corpo da rota POST /logistica/jamef/entrega */
+export interface AcaoJamef {
+  recno: number;
+  nf: string;
+  serie: string;
+  acao: 'confirmar' | 'descartar';
+  data?: string;
+  motivo?: string;
 }
 
 export type Opcao = [string, string];
@@ -229,6 +295,8 @@ export interface LogResposta {
   /** Codigos da SA4 que sao a Jamef e se o JAMEFAPI esta compilado (API >= 2026-12-03d) */
   jamef?: string[];
   jamefAtivo?: boolean;
+  /** Verificacao das entregas da Jamef (API >= 2026-12-06b) */
+  jamefVerif?: JamefVerif;
   total: number;
   pedidos: Pedido[];
 }
@@ -435,6 +503,16 @@ export class LogService {
     const params = new HttpParams().set('pedido', pedido).set('nf', nf).set('serie', serie);
     return this.baseRest$.pipe(switchMap((b) => this.http.get<JamefResposta>(`${b}${LOGISTICA}/rastreio/jamef`, { params })));
   }
+
+  /** Um lote da verificacao das entregas da Jamef (~2 s por nota; API >= 2026-12-06b) */
+  verificarJamef(cursor: string, totais: { consultas: number; entregas: number }): Observable<VerifLote> {
+    return this.baseRest$.pipe(switchMap((b) => this.http.post<VerifLote>(`${b}${LOGISTICA}/jamef/verificar`, { cursor, totais })));
+  }
+
+  /** Confirma ou descarta a entrega informada pela Jamef; responde o pedido como o GET */
+  acaoJamef(dados: AcaoJamef): Observable<Pedido> {
+    return this.baseRest$.pipe(switchMap((b) => this.http.post<Pedido>(`${b}${LOGISTICA}/jamef/entrega`, dados)));
+  }
 }
 
 /** Tira tokens da URL antes de mostrar (o Diagnostico costuma ser copiado e colado) */
@@ -457,7 +535,7 @@ export function mensagemErro(err: unknown): string {
     if (msg) return msg;
     const url = err.url ? ` URL: ${semToken(err.url)}` : '';
     if (err.status === 0) return `Sem resposta do servidor REST (rede, CORS ou endereço).${url}`;
-    if (err.status === 404) return `Rota não encontrada no servidor (o RESTLOGREL ${/\/produtos/.test(err.url || '') ? '2026-12-04b ou mais novo ' : ''}foi compilado neste ambiente?).${url}`;
+    if (err.status === 404) return `Rota não encontrada no servidor (o RESTLOGREL ${/\/jamef\/(verificar|entrega)/.test(err.url || '') ? '2026-12-06b ou mais novo ' : /\/produtos/.test(err.url || '') ? '2026-12-04b ou mais novo ' : ''}foi compilado neste ambiente?).${url}`;
     return `Erro ${err.status} ${err.statusText || ''} ao consultar o Protheus.${url}`;
   }
   return String(err);

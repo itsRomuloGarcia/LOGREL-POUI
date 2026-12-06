@@ -43,6 +43,9 @@ export class App implements AfterViewInit, OnDestroy {
         historico: (p) => this.guardarErro('Histórico do pedido', firstValueFrom(this.log.historico(p))).then((r) => r?.historico || []),
         buscarPedidos: (n) => this.guardarErro('Buscar pedidos', firstValueFrom(this.log.buscarPedidos(n))).then((r) => r?.pedidos || []),
         jamef: (p, nf, s) => this.guardarErro('Rastreio na Jamef', firstValueFrom(this.log.jamef(p, nf, s))),
+        // entregas da Jamef: verificacao em lotes e acao da logistica (RESTLOGREL >= 2026-12-06b)
+        verificarJamef: (c, t) => this.guardarErro('Verificar entregas na Jamef', firstValueFrom(this.log.verificarJamef(c, t))),
+        acaoJamef: (d) => this.guardarErro(`Entrega da Jamef do pedido (NF ${d.nf})`, firstValueFrom(this.log.acaoJamef(d))),
         // aba Produtos e embalagens (RESTLOGREL >= 2026-12-04b)
         produtos: {
           listar: (m) => this.guardarErro('Produtos e embalagens', firstValueFrom(this.log.produtos(m))),

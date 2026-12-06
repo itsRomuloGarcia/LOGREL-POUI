@@ -267,6 +267,38 @@
 //        referencia (LG_PREV_*) e devolve SO a previsao e a modalidade.
 //        Atencao: cada consulta cria uma cotacao no sistema da Jamef.
 //
+// ENTREGAS DA JAMEF (2026-12-06b, pedido do usuario em 06/12/2026: "um job
+//   para verificar automaticamente se o pedido foi entregue ... e um card novo
+//   onde aparece os pedidos entregues e so sair do card quando tiver uma acao
+//   da logistica"; "pode fazer, usando a ZLH"). A verificacao fica no fonte
+//   JOB/JAMEFENT.prw (U_JAMEFENL: Schedule na producao; botao "Verificar
+//   agora" do LOGREL na homologacao, onde o Schedule nao roda). Ela NAO grava
+//   a data de entrega: quando a Jamef informa a entrega, grava na ZLH uma
+//   linha ZLH_CAMPO = "JMENT", ZLH_ORIGEM = "4", com ZLH_OBS =
+//   "D|NF|SERIE|AAAAMMDD|HH:MM|EVENTO". A logistica decide no card "Entregues
+//   na Jamef" do LOGREL. Sem tabela nova. Vale a linha JMENT mais recente de
+//   cada pedido+NF+serie.
+//   - GET /logistica/pedidos (e toda resposta com pedido, pelo
+//     ConsultaPedidos): "entregaJamef" em cada pedido = NFs cuja ultima linha
+//     JMENT e "D" e cujo envio continua sem entrega (1o envio, a NF
+//     "nfPrincipal": com envio, sem a entrega final, sem retorno e nao
+//     finalizado; envio seguinte: ZLE gravada, com envio e sem entrega).
+//     Lancar a entrega pela gaveta tira a NF do card. Fica fora da lista
+//     fechada do rastreio (PedidoRastreio). No topo, "jamefVerif"
+//     (U_JAMEFENI): ativo, ultima verificacao concluida e quando o botao libera.
+//   - POST /logistica/jamef/verificar {"cursor": "", "totais": {...}}: um lote
+//     de LG_JM_LOTE consultas (~2 s cada, limite da Jamef). A tela chama de
+//     novo com o "cursor" devolvido ate "fim". O 1o lote respeita o intervalo
+//     do JAMEFENT (JE_INTERV). Regra de negocio (intervalo, outra verificacao
+//     rodando) volta 200 com "ok": false e o "codigo"; erro de verdade, 4xx/5xx.
+//   - POST /logistica/jamef/entrega {"recno", "nf", "serie", "acao":
+//     "confirmar"|"descartar", "data": "AAAA-MM-DD", "motivo": "..."}: so para
+//     NF que esta no card. Confirmar grava a data (1o envio: C5_ZNDENT com
+//     reentrega, senao C5_ZDTENTR; envio seguinte: ZLE_DTENTR), com o
+//     historico normal, e a linha JMENT "C|NF|SERIE|AAAAMMDD". Descartar
+//     (motivo obrigatorio) grava "X|NF|SERIE|motivo": a NF nao volta para o
+//     card. Responde o pedido como o GET. Padrao Exit (4xx de verdade).
+//
 // Acesso: SEM a trava U_VSAPIACE/MV_VSAPUSR desde 2026-11-18a, por pedido do
 // usuario (18/11/2026). Quem abre a tela pelo menu (U_LOGRELAPP) usa a API.
 // Nao depende mais do VSACESSO.tlpp.
@@ -275,7 +307,7 @@
 
 Namespace Videosoft.Logistica.Pedidos
 
-#define LG_VERSAO     "2026-12-06a"
+#define LG_VERSAO     "2026-12-06b"
 // Combos da finalizacao sem entrega (gravados na ZLH, nao no SX3)
 #define FIN_MOTIVOS   "E=Extravio;P=Enviado em outro pedido;O=Outro motivo"
 #define FIN_REEMB     "P=Pendente;S=Reembolsado;N=Sem reembolso"
@@ -308,6 +340,8 @@ Namespace Videosoft.Logistica.Pedidos
 #define LG_PROD_MESES 12
 #define LG_PROD_HIST  24
 #define LG_PROD_VOLS  9
+// Entregas da Jamef (2026-12-06b): consultas por lote da rota /jamef/verificar
+#define LG_JM_LOTE    15
 #define LG_UFS        "AC|AL|AM|AP|BA|CE|DF|ES|GO|MA|MG|MS|MT|PA|PB|PE|PI|PR|RJ|RN|RO|RR|RS|SC|SE|SP|TO"
 
 /*/{Protheus.doc} getVsLogPedidos
@@ -397,6 +431,8 @@ Static Function LerPedidos()
       // 2026-12-03d: botao "Rastrear na Jamef" da gaveta
       jResp["jamef"]           := TranspJamef()
       jResp["jamefAtivo"]      := FindFunction("U_JAMEFRAS")
+      // 2026-12-06b: verificacao das entregas da Jamef (card do LOGREL)
+      jResp["jamefVerif"]      := JamefVerif()
       jResp["total"]           := Len(aPed)
       jResp["pedidos"]         := aPed
       jRet := oRest:setStatusResponse(200, jResp:ToJson())
@@ -3473,7 +3509,153 @@ Static Function ConsultaPedidos(dDe, dAte, aLista, aFalta, cEtapa, cAlAberto)
 
    cEtapa := "02f-envios"
    EnviosPedidos(aPed, aNfsAll)
+
+   // 2026-12-06b: NFs que a Jamef informou como entregues e a logistica ainda
+   // nao resolveu (depende do nfPrincipal e dos envios: depois do 02f)
+   cEtapa := "02g-jamef"
+   EntregasJamef(aPed)
 Return aPed
+
+// "entregaJamef" de cada pedido (2026-12-06b): NFs cuja ultima linha JMENT da
+// ZLH e "D" (a Jamef informou a entrega; gravada pelo JOB/JAMEFENT.prw) e cujo
+// envio continua sem entrega. Pedidos ate 50: so as linhas deles; mais: todas
+// as linhas JMENT da filial (poucas por pedido).
+Static Function EntregasJamef(aPed)
+   Local jIdx   := JsonObject():New()
+   Local jUlt   := JsonObject():New()
+   Local aRes   := {}
+   Local aChv   := {}
+   Local aP     := {}
+   Local aEnvs  := {}
+   Local cQuery := ""
+   Local cAl    := ""
+   Local oStmt  := Nil
+   Local cIn    := ""
+   Local cK     := ""
+   Local cPed   := ""
+   Local cNf    := ""
+   Local cSer   := ""
+   Local xPos   := Nil
+   Local jP     := Nil
+   Local jE     := Nil
+   Local lPrinc := .F.
+   Local lPend  := .F.
+   Local lFiltra := Len(aPed) <= 50
+   Local nI     := 0
+   Local nJ     := 0
+
+   For nI := 1 to Len(aPed)
+      aAdd(aRes, {})
+      jIdx[aPed[nI]["pedido"]] := nI
+   Next nI
+   If Len(aPed) > 0 .and. TemObsRet()
+      cQuery := "SELECT ZLH_PEDIDO, ZLH_DATA, ZLH_HORA, " + ObsZlhSql() + " AS OBS FROM " + RetSqlName("ZLH") + " "
+      cQuery += "WHERE ZLH_FILIAL = ? AND ZLH_CAMPO = 'JMENT' AND D_E_L_E_T_ = ' ' "
+      If lFiltra
+         For nI := 1 to Len(aPed)
+            cIn += IIf(nI > 1, ",", "") + "?"
+         Next nI
+         cQuery += "AND RTRIM(ZLH_PEDIDO) IN (" + cIn + ") "
+      EndIf
+      cQuery += "ORDER BY ZLH_DATA, ZLH_HORA, R_E_C_N_O_ "
+      oStmt := FWExecStatement():New(cQuery)
+      oStmt:SetString(1, FWxFilial("ZLH"))
+      If lFiltra
+         For nI := 1 to Len(aPed)
+            oStmt:SetString(nI + 1, aPed[nI]["pedido"])
+         Next nI
+      EndIf
+      cAl := oStmt:OpenAlias(GetNextAlias())
+      If !Empty(cAl) .and. Select(cAl) > 0
+         Do While !(cAl)->(Eof())
+            aP := PartesJm(AllTrim(cValToChar((cAl)->OBS)))
+            If Len(aP) >= 3
+               cK := AllTrim((cAl)->ZLH_PEDIDO) + "|" + AllTrim(aP[2]) + "|" + AllTrim(aP[3])
+               If ValType(jUlt[cK]) != "A"
+                  aAdd(aChv, cK)
+               EndIf
+               jUlt[cK] := {aP, AllTrim(IsoOut((cAl)->ZLH_DATA) + " " + Left(AllTrim(SStr((cAl)->ZLH_HORA)), 5))}
+            EndIf
+            (cAl)->(DbSkip())
+         EndDo
+         (cAl)->(DbCloseArea())
+      EndIf
+      oStmt:Destroy()
+   EndIf
+   For nI := 1 to Len(aChv)
+      aP := jUlt[aChv[nI]][1]
+      If !(AllTrim(aP[1]) == "D")
+         Loop
+      EndIf
+      cPed := Left(aChv[nI], At("|", aChv[nI]) - 1)
+      xPos := jIdx[cPed]
+      If ValType(xPos) != "N"
+         Loop
+      EndIf
+      jP     := aPed[xPos]
+      cNf    := AllTrim(aP[2])
+      cSer   := AllTrim(aP[3])
+      lPrinc := cNf == jP["nfPrincipal"]
+      lPend  := .F.
+      If lPrinc
+         lPend := Empty(jP["dataRetorno"]) .and. !(jP["finalizado"] == "S") .and. !Empty(jP["dataEnvio"]) .and. ;
+            Empty(IIf(jP["reentrega"] == "SIM", jP["dataNovaEntrega"], jP["dataEntrega"]))
+      Else
+         aEnvs := jP["envios"]
+         For nJ := 1 to Len(aEnvs)
+            If aEnvs[nJ]["nf"] == cNf .and. aEnvs[nJ]["serie"] == cSer
+               lPend := aEnvs[nJ]["gravado"] .and. !Empty(aEnvs[nJ]["dataEnvio"]) .and. Empty(aEnvs[nJ]["dataEntrega"])
+               Exit
+            EndIf
+         Next nJ
+      EndIf
+      If !lPend
+         Loop
+      EndIf
+      jE := JsonObject():New()
+      jE["nf"]          := cNf
+      jE["serie"]       := cSer
+      jE["data"]        := IsoOut(IIf(Len(aP) >= 4, AllTrim(aP[4]), ""))
+      jE["hora"]        := IIf(Len(aP) >= 5, AllTrim(aP[5]), "")
+      jE["evento"]      := TxtOut(IIf(Len(aP) >= 6, aP[6], ""))
+      jE["detectadoEm"] := jUlt[aChv[nI]][2]
+      jE["principal"]   := lPrinc
+      aAdd(aRes[xPos], jE)
+   Next nI
+   For nI := 1 to Len(aPed)
+      aPed[nI]["entregaJamef"] := aRes[nI]
+   Next nI
+Return Nil
+
+// "a|b|c" -> {"a", "b", "c"} (mantem os vazios)
+Static Function PartesJm(cTxt)
+   Local aRet := {}
+   Local nP   := 0
+   Do While .T.
+      nP := At("|", cTxt)
+      If nP == 0
+         aAdd(aRet, cTxt)
+         Exit
+      EndIf
+      aAdd(aRet, Left(cTxt, nP - 1))
+      cTxt := SubStr(cTxt, nP + 1)
+   EndDo
+Return aRet
+
+// Situacao da verificacao para o GET (U_JAMEFENI do JOB/JAMEFENT.prw); sem o
+// JAMEFENT compilado: ativo = false
+Static Function JamefVerif()
+   Local jV := Nil
+   If FindFunction("U_JAMEFENI")
+      jV := U_JAMEFENI()
+   EndIf
+   If ValType(jV) != "J"
+      jV := JsonObject():New()
+      jV["ativo"] := .F.
+   EndIf
+   jV["ultimaPor"]    := TxtOut(jV["ultimaPor"])
+   jV["ultimaResumo"] := TxtOut(jV["ultimaResumo"])
+Return jV
 
 // Envios parciais (2026-11-25a): pedido com 2 ou mais NFs ganha "nfPrincipal"
 // (a NF mais antiga: o envio dos campos da SC5) e "envios" (as outras NFs, com
@@ -4701,6 +4883,357 @@ Static Function GravaEnvio()
       jRet := BuildErro(500, "ERRO_INTERNO", "Erro inesperado.")
    EndIf
 Return jRet
+
+// ----------------------------------------------------------------------------
+// Entregas da Jamef (2026-12-06b): verificacao em lotes e acao da logistica
+// ----------------------------------------------------------------------------
+
+/*/{Protheus.doc} postVsLogJmVerif
+Um lote da verificacao das entregas da Jamef (U_JAMEFENL do JOB/JAMEFENT.prw).
+A tela chama de novo com o "cursor" devolvido ate "fim" = true.
+@type function
+@author Romulo Garcia
+@since 06/12/2026
+@body {"cursor": "", "totais": {"consultas": 0, "entregas": 0}}
+/*/
+@Post("/api/v1/vs-financial-data/logistica/jamef/verificar")
+User Function postVsLogJmVerif() as Logical
+Return JmVerificar()
+
+Static Function JmVerificar()
+   Local jBody    := JsonObject():New()
+   Local jPar     := JsonObject():New()
+   Local jR       := Nil
+   Local jRet     := Nil
+   Local xErrJson := Nil
+   Local bErrOld  := ErrorBlock({|oE| Break(oE) })
+   Local oErrCap  := Nil
+   Local cEtapa   := "00-inicio"
+   Local aErr     := Nil
+   Local lOk      := .F.
+   Local cBody    := ""
+
+   oRest:setKeyHeaderResponse("Content-Type", "application/json; charset=UTF-8")
+   oRest:setKeyHeaderResponse("Access-Control-Allow-Origin", "*")
+
+   Begin Sequence
+      Do While .T.
+         cEtapa := "01-parametros"
+         cBody := SStr(oRest:getBodyRequest())
+         If !Empty(cBody)
+            xErrJson := jBody:FromJson(cBody)
+            If ValType(xErrJson) == "C"
+               aErr := {400, "JSON_INVALIDO", "Corpo da requisicao nao e um JSON valido."}
+               Exit
+            EndIf
+         EndIf
+         If !FindFunction("U_JAMEFENL")
+            aErr := {501, "JAMEFENT_NAO_COMPILADO", "A verificacao das entregas da Jamef (JOB/JAMEFENT.prw) nao esta compilada neste ambiente."}
+            Exit
+         EndIf
+
+         cEtapa := "02-lote"
+         jPar["cursor"]    := AllTrim(SStr(jBody["cursor"]))
+         jPar["max"]       := LG_JM_LOTE
+         jPar["origem"]    := "T"
+         jPar["intervalo"] := .T.
+         If ValType(jBody["totais"]) == "J"
+            jPar["totais"] := jBody["totais"]
+         EndIf
+         jR := U_JAMEFENL(jPar)
+
+         cEtapa := "03-resposta"
+         jR["versao"] := LG_VERSAO
+         jRet := oRest:setStatusResponse(200, jR:ToJson())
+         lOk := .T.
+         Exit
+      EndDo
+
+   Recover Using oErrCap
+      oRest:setKeyHeaderResponse("X-Erro-Etapa", cEtapa)
+      aErr := {500, "ERRO_INTERNO", "etapa=[" + cEtapa + "] " + TxtErro(oErrCap)}
+   End Sequence
+
+   ErrorBlock(bErrOld)
+   If aErr != Nil
+      jRet := BuildErro(aErr[1], aErr[2], aErr[3])
+   ElseIf !lOk
+      jRet := BuildErro(500, "ERRO_INTERNO", "Erro inesperado.")
+   EndIf
+Return jRet
+
+/*/{Protheus.doc} postVsLogJmEntrega
+Acao da logistica numa NF do card "Entregues na Jamef": confirmar (grava a data
+de entrega) ou descartar (com motivo). Responde o pedido como o GET.
+@type function
+@author Romulo Garcia
+@since 06/12/2026
+@body {"recno": 123, "nf": "000005726", "serie": "3", "acao": "confirmar"|"descartar", "data": "AAAA-MM-DD", "motivo": "..."}
+/*/
+@Post("/api/v1/vs-financial-data/logistica/jamef/entrega")
+User Function postVsLogJmEntrega() as Logical
+Return JmEntrega()
+
+Static Function JmEntrega()
+   Local jBody     := JsonObject():New()
+   Local jRet      := Nil
+   Local jPend     := Nil
+   Local xErrJson  := Nil
+   Local bErrOld   := ErrorBlock({|oE| Break(oE) })
+   Local oErrCap   := Nil
+   Local cEtapa    := "00-inicio"
+   Local aErr      := Nil
+   Local lOk       := .F.
+   Local nRecno    := 0
+   Local cNf       := ""
+   Local cSerie    := ""
+   Local cAcao     := ""
+   Local cPedido   := ""
+   Local cMot      := ""
+   Local cCampo    := ""
+   Local cChave    := ""
+   Local cAviso    := ""
+   Local cAlTrav   := ""
+   Local cAlAberto := ""
+   Local cTxt      := ""
+   Local dEnt      := CToD("")
+   Local dEnv      := CToD("")
+   Local xAnt      := Nil
+   Local aPed      := {}
+   Local aPend     := {}
+   Local aIgnora   := {}
+   Local aHist     := {}
+   Local aU        := {}
+   Local nI        := 0
+
+   oRest:setKeyHeaderResponse("Content-Type", "application/json; charset=UTF-8")
+   oRest:setKeyHeaderResponse("Access-Control-Allow-Origin", "*")
+
+   Begin Sequence
+      Do While .T.
+         cEtapa := "01-parametros"
+         xErrJson := jBody:FromJson(SStr(oRest:getBodyRequest()))
+         If ValType(xErrJson) == "C"
+            aErr := {400, "JSON_INVALIDO", "Corpo da requisicao nao e um JSON valido."}
+            Exit
+         EndIf
+         nRecno := NNum(jBody["recno"])
+         cNf    := AllTrim(TxtIn(jBody["nf"]))
+         cSerie := AllTrim(TxtIn(jBody["serie"]))
+         cAcao  := Lower(AllTrim(SStr(jBody["acao"])))
+         If nRecno <= 0 .or. Empty(cNf)
+            aErr := {400, "PARAMETROS", "Informe o recno do pedido e a NF."}
+            Exit
+         EndIf
+         If !(cAcao == "confirmar" .or. cAcao == "descartar")
+            aErr := {400, "ACAO_INVALIDA", "acao: use confirmar ou descartar."}
+            Exit
+         EndIf
+         If !TemObsRet()
+            aErr := {409, "SEM_ZLH", "O historico da logistica (ZLH com o ZLH_OBS) nao existe neste ambiente."}
+            Exit
+         EndIf
+
+         cEtapa := "02-pedido"
+         DbSelectArea("SC5")
+         SC5->(DbGoTo(nRecno))
+         If SC5->(Eof()) .or. SC5->(Deleted()) .or. SC5->C5_FILIAL != FWxFilial("SC5")
+            aErr := {404, "PEDIDO_NAO_ENCONTRADO", "Pedido nao encontrado (excluido ou de outra filial)."}
+            Exit
+         EndIf
+         cPedido := SC5->C5_NUM
+         aPed := ConsultaPedidos(CToD(""), CToD(""), {cPedido}, @aIgnora, @cEtapa, @cAlAberto)
+         If Len(aPed) == 0
+            aErr := {404, "PEDIDO_NAO_ENCONTRADO", "Pedido " + AllTrim(cPedido) + " sem itens."}
+            Exit
+         EndIf
+         aPend := aPed[1]["entregaJamef"]
+         For nI := 1 to Len(aPend)
+            If aPend[nI]["nf"] == cNf .and. aPend[nI]["serie"] == cSerie
+               jPend := aPend[nI]
+               Exit
+            EndIf
+         Next nI
+         If ValType(jPend) != "J"
+            aErr := {409, "FORA_DO_CARD", "A NF " + cNf + " do pedido " + AllTrim(cPedido) + " nao esta mais aguardando a logistica (a entrega ja foi lancada ou outra pessoa ja decidiu). Atualize a tela."}
+            Exit
+         EndIf
+
+         If cAcao == "confirmar"
+            cEtapa := "03-confirmar"
+            dEnt := IsoIn(jBody["data"])
+            If Empty(dEnt)
+               aErr := {400, "DATA_INVALIDA", "Informe a data de entrega (AAAA-MM-DD)."}
+               Exit
+            EndIf
+            If dEnt > Date()
+               aErr := {400, "DATA_FUTURA", "A data de entrega nao pode ser depois de hoje."}
+               Exit
+            EndIf
+            If jPend["principal"]
+               // 1o envio: a nova data quando houve reentrega
+               DbSelectArea("SC5")
+               SC5->(DbGoTo(nRecno))
+               cCampo := "C5_ZDTENTR"
+               If SC5->(FieldPos("C5_ZREENTR")) > 0 .and. SC5->(FieldPos("C5_ZNDENT")) > 0 .and. SimNao(SC5->(FieldGet(FieldPos("C5_ZREENTR")))) == "SIM"
+                  cCampo := "C5_ZNDENT"
+               EndIf
+               dEnv := SC5->(FieldGet(FieldPos("C5_ZDTENV")))
+               If !Empty(dEnv) .and. dEnt < dEnv
+                  aErr := {400, "ENTREGA_ANTES_ENVIO", "Data de entrega (" + DToC(dEnt) + ") anterior ao envio (" + DToC(dEnv) + ")."}
+                  Exit
+               EndIf
+               If !RecLock("SC5", .F.)
+                  aErr := {409, "PEDIDO_EM_USO", "Pedido " + AllTrim(cPedido) + " em uso por outro usuario. Tente de novo."}
+                  Exit
+               EndIf
+               cAlTrav := "SC5"
+               xAnt := SC5->(FieldGet(FieldPos(cCampo)))
+               If !Empty(xAnt)
+                  SC5->(MsUnlock())
+                  cAlTrav := ""
+                  aErr := {409, "JA_ENTREGUE", "O pedido " + AllTrim(cPedido) + " ja tem a data de entrega. Atualize a tela."}
+                  Exit
+               EndIf
+               SC5->(FieldPut(FieldPos(cCampo), dEnt))
+               SC5->(MsUnlock())
+               cAlTrav := ""
+               aAdd(aHist, {"", "A", cCampo, TituloCampo(cCampo), HistTxt(xAnt, cCampo), HistTxt(dEnt, cCampo)})
+            Else
+               // envio seguinte (ZLE)
+               If !TemTab("ZLE")
+                  aErr := {409, "SEM_TABELA_ENVIOS", "Tabela de envios (ZLE) nao criada neste ambiente."}
+                  Exit
+               EndIf
+               DbSelectArea("ZLE")
+               ZLE->(DbSetOrder(1)) // ZLE_FILIAL+ZLE_PEDIDO+ZLE_NF+ZLE_SERIE
+               cChave := FWxFilial("ZLE") + PadR(cPedido, TamSX3("ZLE_PEDIDO")[1]) + PadR(cNf, TamSX3("ZLE_NF")[1]) + PadR(cSerie, TamSX3("ZLE_SERIE")[1])
+               If !ZLE->(DbSeek(cChave))
+                  aErr := {409, "ENVIO_NAO_ENCONTRADO", "O envio da NF " + cNf + " nao esta gravado. Atualize a tela."}
+                  Exit
+               EndIf
+               If !Empty(ZLE->ZLE_DTENV) .and. dEnt < ZLE->ZLE_DTENV
+                  aErr := {400, "ENTREGA_ANTES_ENVIO", "Data de entrega (" + DToC(dEnt) + ") anterior ao envio da NF (" + DToC(ZLE->ZLE_DTENV) + ")."}
+                  Exit
+               EndIf
+               If !RecLock("ZLE", .F.)
+                  aErr := {409, "ENVIO_EM_USO", "Envio em uso por outro usuario. Tente de novo."}
+                  Exit
+               EndIf
+               cAlTrav := "ZLE"
+               xAnt := ZLE->ZLE_DTENTR
+               If !Empty(xAnt)
+                  ZLE->(MsUnlock())
+                  cAlTrav := ""
+                  aErr := {409, "JA_ENTREGUE", "A NF " + cNf + " ja tem a data de entrega. Atualize a tela."}
+                  Exit
+               EndIf
+               aU := UsrInfo()
+               ZLE->ZLE_DTENTR := dEnt
+               ZLE->ZLE_CODUSR := aU[1]
+               ZLE->ZLE_USUARI := aU[2]
+               ZLE->ZLE_DTALT  := Date()
+               ZLE->ZLE_HRALT  := Time()
+               ZLE->(MsUnlock())
+               cAlTrav := ""
+               aAdd(aHist, {"", "A", "ZLE_DTENTR", Left("NF " + cNf + " - Data de entrega", 30), HistTxt(xAnt, "ZLE_DTENTR"), HistTxt(dEnt, "ZLE_DTENTR")})
+            EndIf
+            cEtapa := "04-historico"
+            If TemTab("ZLH")
+               cAviso := GravaHists(cPedido, aHist, "1")
+            EndIf
+            cTxt := "NF " + SemZeros(cNf) + ": entrega confirmada pela logistica em " + HistTxt(dEnt, "")
+            If !(DToS(dEnt) == StrTran(jPend["data"], "-", ""))
+               cTxt += " (a Jamef informou " + HistTxt(IsoIn(jPend["data"]), "") + ")"
+            EndIf
+            cAviso += GravaJm(cPedido, "C|" + cNf + "|" + cSerie + "|" + DToS(dEnt), cTxt)
+         Else
+            cEtapa := "03-descartar"
+            cMot := UmaLinha(AllTrim(TxtIn(jBody["motivo"])))
+            If Empty(cMot)
+               aErr := {400, "SEM_MOTIVO", "Informe o motivo do descarte."}
+               Exit
+            EndIf
+            If Len(cMot) > 200
+               aErr := {400, "MOTIVO_GRANDE", "Motivo com mais de 200 caracteres."}
+               Exit
+            EndIf
+            cAviso := GravaJm(cPedido, "X|" + cNf + "|" + cSerie + "|" + cMot, "NF " + SemZeros(cNf) + ": entrega informada pela Jamef descartada. Motivo: " + cMot)
+            // sem a linha X a NF continua no card: e erro, nao aviso
+            If !Empty(cAviso)
+               aErr := {500, "ERRO_ZLH", AllTrim(cAviso)}
+               Exit
+            EndIf
+         EndIf
+
+         cEtapa := "05-resposta"
+         aPed := ConsultaPedidos(CToD(""), CToD(""), {cPedido}, @aIgnora, @cEtapa, @cAlAberto)
+         If Len(aPed) > 0
+            If !Empty(cAviso)
+               aPed[1]["avisoHistorico"] := TxtOut(AllTrim(cAviso))
+            EndIf
+            jRet := oRest:setStatusResponse(200, aPed[1]:ToJson())
+         Else
+            jRet := oRest:setStatusResponse(200, '{"recno":' + cValToChar(nRecno) + ',"aviso":"gravado"}')
+         EndIf
+         lOk := .T.
+         Exit
+      EndDo
+
+   Recover Using oErrCap
+      If !Empty(cAlTrav)
+         (cAlTrav)->(MsUnlock())
+      EndIf
+      If !Empty(cAlAberto) .and. Select(cAlAberto) > 0
+         (cAlAberto)->(DbCloseArea())
+      EndIf
+      oRest:setKeyHeaderResponse("X-Erro-Etapa", cEtapa)
+      aErr := {500, "ERRO_INTERNO", "etapa=[" + cEtapa + "] " + TxtErro(oErrCap)}
+   End Sequence
+
+   ErrorBlock(bErrOld)
+   If aErr != Nil
+      jRet := BuildErro(aErr[1], aErr[2], aErr[3])
+   ElseIf !lOk
+      jRet := BuildErro(500, "ERRO_INTERNO", "Erro inesperado.")
+   EndIf
+Return jRet
+
+// Linha JMENT da acao da logistica (confirmar C, descartar X) na ZLH. "" = ok.
+Static Function GravaJm(cPedido, cObs, cTxt)
+   Local cErro  := ""
+   Local oErr   := Nil
+   Local aU     := UsrInfo()
+   Local lTrav  := .F.
+   Local bErrAn := ErrorBlock({|oE| Break(oE) })
+   Begin Sequence
+      DbSelectArea("ZLH")
+      RecLock("ZLH", .T.)
+      lTrav := .T.
+      ZLH->ZLH_FILIAL := FWxFilial("ZLH")
+      ZLH->ZLH_PEDIDO := cPedido
+      ZLH->ZLH_ITEM   := ""
+      ZLH->ZLH_DATA   := Date()
+      ZLH->ZLH_HORA   := Time()
+      ZLH->ZLH_ACAO   := "A"
+      ZLH->ZLH_ORIGEM := "1"
+      ZLH->ZLH_CAMPO  := "JMENT"
+      ZLH->ZLH_TITULO := Left("Entrega na Jamef", TamSX3("ZLH_TITULO")[1])
+      ZLH->ZLH_VALANT := ""
+      ZLH->ZLH_VALNOV := Left(cTxt, TamSX3("ZLH_VALNOV")[1])
+      ZLH->ZLH_OBS    := IIf(TamSX3("ZLH_OBS")[3] == "M", cObs, Left(cObs, TamSX3("ZLH_OBS")[1]))
+      ZLH->ZLH_CODUSR := aU[1]
+      ZLH->ZLH_USUARI := aU[2]
+      ZLH->(MsUnlock())
+      lTrav := .F.
+   Recover Using oErr
+      If lTrav
+         ZLH->(MsUnlock())
+      EndIf
+      cErro := "Gravado, mas o historico da Jamef falhou: " + TxtErro(oErr) + " "
+   End Sequence
+   ErrorBlock(bErrAn)
+Return cErro
 
 /*/{Protheus.doc} getVsLogHistorico
 Historico da logistica de um pedido (ZLH), mais novo primeiro.
