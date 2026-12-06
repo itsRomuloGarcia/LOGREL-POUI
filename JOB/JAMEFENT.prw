@@ -31,8 +31,11 @@
 //   - fora: NF cuja ultima linha JMENT e "D" (ja esta no card) ou "X"
 //     (descartada pela logistica: nao volta para o card).
 // Jamef = SA4 com a raiz do CNPJ JE_RAIZ ou "JAMEF" no nome (regra do RESTLOGREL).
-// Entrega = 1o evento "ENTREGA REALIZADA"; sem ele, o 1o com
-// codigoOcorrencia "01" ou "DOCUMENTO ASSINADO" (vistos na producao da Jamef
+// Entrega (regra unica com a janela do LOGREL e o LOGRASTRO, 06/12/2026 2a) =
+// o ULTIMO evento "ENTREGA REALIZADA" ou "INFORMADO REALIZACAO ENTREGA" (no
+// redespacho o agente informa o dia da entrega, as vezes duas vezes, e o
+// comprovante "DOCUMENTO ASSINADO (AGENTE)" chega dias depois); sem eles, o 1o
+// com codigoOcorrencia "01" ou "DOCUMENTO ASSINADO" (vistos na producao da Jamef
 // em 03/12/2026, os dois com o codigo 01).
 //
 // Limite da Jamef: 1 consulta de rastreio a cada 2 s por IP (o mesmo IP das
@@ -270,22 +273,26 @@ Static Function Lote(jPar, jRet)
    EndIf
    lInterv := ValType(jPar["intervalo"]) == "L" .and. jPar["intervalo"]
 
+   // Recusas saem por Exit de um Do While de uma volta: no REST do TOTVS Cloud um
+   // Break sem objeto nao chega ao Recover e derruba a thread (achado 06/12/2026:
+   // "Verificar agora" dentro do intervalo dava 500 sem mensagem)
    Begin Sequence
+   Do While .T.
       If !FindFunction("U_JAMEFRAS")
          jRet["codigo"]   := "SEM_JAMEF"
          jRet["mensagem"] := "A integracao com a Jamef (JAMEFAPI.tlpp) nao esta compilada neste ambiente."
-         Break
+         Exit
       EndIf
       If !TemZlh()
          jRet["codigo"]   := "SEM_ZLH"
          jRet["mensagem"] := "O historico da logistica (ZLH com o ZLH_OBS) nao existe neste ambiente."
-         Break
+         Exit
       EndIf
       DbSelectArea("SC5")
       If SC5->(FieldPos("C5_ZDTENV")) == 0 .or. SC5->(FieldPos("C5_ZDTENTR")) == 0
          jRet["codigo"]   := "SEM_CAMPOS"
          jRet["mensagem"] := "Campos C5_ZDTENV/C5_ZDTENTR nao existem: rode o U_LOGRELUPD."
-         Break
+         Exit
       EndIf
       If Empty(cCursor) .and. lInterv
          aUlt := Ultima(aErr)
@@ -294,14 +301,14 @@ Static Function Lote(jPar, jRet)
             jRet["liberaEm"] := Libera(aUlt[1], aUlt[2])
             jRet["mensagem"] := "A ultima verificacao terminou em " + Dmy(aUlt[1]) + " " + Left(aUlt[2], 5) + ;
                ". A proxima fica liberada as " + Right(jRet["liberaEm"], 5) + "."
-            Break
+            Exit
          EndIf
       EndIf
       aJam := TranspJam(aErr)
       If Len(aJam) == 0
          jRet["codigo"]   := "SEM_TRANSP"
          jRet["mensagem"] := "Nenhuma transportadora Jamef na SA4 (raiz " + JE_RAIZ + " ou JAMEF no nome)."
-         Break
+         Exit
       EndIf
       // sem o estado das NFs, a mesma entrega seria gravada de novo: para
       nErrIni := Len(aErr)
@@ -309,7 +316,7 @@ Static Function Lote(jPar, jRet)
       If Len(aErr) > nErrIni
          jRet["codigo"]   := "ERRO"
          jRet["mensagem"] := "Nao foi possivel ler o historico da Jamef na ZLH: " + aErr[Len(aErr)]
-         Break
+         Exit
       EndIf
       aCand := Candidatos(aJam, jEst, aErr)
       For nI := 1 to Len(aCand)
@@ -406,6 +413,8 @@ Static Function Lote(jPar, jRet)
          EndIf
       EndIf
       lOk := .T.
+      Exit
+   EndDo
    Recover Using oErr
       jRet["codigo"]   := "ERRO"
       jRet["mensagem"] := "Erro na verificacao: " + TxtErro(oErr)
@@ -574,7 +583,7 @@ Static Function Entrega(aDado)
             Else
                cCod := AllTrim(SStr(jE["codigoOcorrencia"]))
             EndIf
-            lReal := "ENTREGA REALIZADA" $ cSt
+            lReal := "ENTREGA REALIZADA" $ cSt .or. "REALIZACAO ENTREGA" $ cSt
             If !lReal .and. !(cCod == "01" .or. "DOCUMENTO ASSINADO" $ cSt)
                Loop
             EndIf
@@ -583,7 +592,7 @@ Static Function Entrega(aDado)
                Loop
             EndIf
             If lReal
-               If Empty(aReal[1]) .or. DToS(aDH[1]) + aDH[2] < DToS(aReal[1]) + aReal[2]
+               If Empty(aReal[1]) .or. DToS(aDH[1]) + aDH[2] > DToS(aReal[1]) + aReal[2]
                   aReal := {aDH[1], aDH[2], cSt}
                EndIf
             ElseIf Empty(aOutr[1]) .or. DToS(aDH[1]) + aDH[2] < DToS(aOutr[1]) + aOutr[2]
@@ -777,17 +786,17 @@ Static Function Linhas(cNome, cQuery, aBinds, aErr)
       cAl := oStmt:OpenAlias(cAl)
       If Empty(cAl) .or. Select(cAl) == 0
          aAdd(aErr, cNome + ": consulta nao abriu")
-         Break
+      Else
+         Do While !(cAl)->(Eof())
+            jL := JsonObject():New()
+            For nI := 1 to (cAl)->(FCount())
+               jL[(cAl)->(FieldName(nI))] := (cAl)->(FieldGet(nI))
+            Next nI
+            aAdd(aRet, jL)
+            (cAl)->(DbSkip())
+         EndDo
+         (cAl)->(DbCloseArea())
       EndIf
-      Do While !(cAl)->(Eof())
-         jL := JsonObject():New()
-         For nI := 1 to (cAl)->(FCount())
-            jL[(cAl)->(FieldName(nI))] := (cAl)->(FieldGet(nI))
-         Next nI
-         aAdd(aRet, jL)
-         (cAl)->(DbSkip())
-      EndDo
-      (cAl)->(DbCloseArea())
       oStmt:Destroy()
    Recover Using oErr
       If ValType(cAl) == "C" .and. Select(cAl) > 0

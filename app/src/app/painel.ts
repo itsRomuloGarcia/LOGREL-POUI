@@ -57,6 +57,8 @@ const ETAPAS: { id: Etapa; nome: string; curto: string; desc: string; cor: strin
 ];
 /** Colunas dos Quadros: os finalizados entram na coluna dos retornados */
 const COLUNAS_QUADRO = ETAPAS.filter((e) => e.id !== 'fin');
+/** cor da coluna "Entregues na Jamef" (06/12/2026) */
+const COR_JM = '#5a9e3a';
 const COL_RET = { nome: 'Retornados e finalizados', desc: 'Voltaram para a empresa ou foram finalizados sem entrega' };
 /** C5_TIPO diferente de N (os Previstos trazem todos os pedidos sem NF) */
 const TIPO_NF: Record<string, string> = { D: 'Devolução', B: 'Beneficiamento', C: 'Compl. preço', I: 'Compl. ICMS', P: 'Compl. IPI' };
@@ -434,6 +436,7 @@ type JmEstado = 'ent' | 'tra' | 'atr';
  *  Igual ao rastreio.ts do LOGRASTRO (03/12/2026): mudou la, mudar aqui */
 const STATUS_JM: [RegExp, string][] = [
   [/ENTREGA REALIZADA/i, 'Entregue ao destinatário'],
+  [/REALIZACAO ENTREGA/i, 'Entrega informada pelo agente'],
   [/DOCUMENTO ASSINADO/i, 'Comprovante de entrega assinado'],
   [/SAIDA EM VIAGEM DE ENTREGA|SAIU PARA ENTREGA|EM ROTA DE ENTREGA/i, 'Saiu para entrega'],
   [/CHEGADA NA FILIAL DE DESTINO/i, 'Chegou na filial de destino'],
@@ -446,7 +449,13 @@ const frase = (s: string) => {
   return t ? t[0].toUpperCase() + t.slice(1) : '';
 };
 const statusJm = (s?: string) => STATUS_JM.find(([re]) => re.test(s || ''))?.[1] || frase(s || '') || 'Evento';
-const entregaJm = (s?: string) => /ENTREGA REALIZADA|DOCUMENTO ASSINADO/i.test(s || '');
+const entregaJm = (s?: string) => /ENTREGA REALIZADA|REALIZACAO ENTREGA|DOCUMENTO ASSINADO/i.test(s || '');
+/** Evento da entrega (eventos do mais antigo para o mais novo). Regra unica do job
+ *  JAMEFENT, desta janela e do LOGRASTRO (06/12/2026): o ULTIMO "ENTREGA REALIZADA"
+ *  ou "INFORMADO REALIZACAO ENTREGA" (redespacho: o agente informa o dia da entrega e
+ *  pode informar de novo); sem eles, o 1o "DOCUMENTO ASSINADO", que chega depois. */
+const eventoEntregaJm = <T extends { status?: string }>(eventos: T[]): T | undefined =>
+  [...eventos].reverse().find((ev) => /ENTREGA REALIZADA|REALIZACAO ENTREGA/i.test(ev.status || '')) || eventos.find((ev) => entregaJm(ev.status));
 /** SAO JOSE DOS CAMPOS -> Sao Jose dos Campos (a Jamef manda sem acento) */
 const nomeProprio = (s?: string) =>
   (s || '')
@@ -591,6 +600,8 @@ export class Painel {
   private seqJamef = 0;
   /** Entregas da Jamef (06/12/2026): verificacao em andamento (lotes) e a janela de confirmar/descartar */
   private jmVer: { parar: boolean; cursor: string; consultas: number; entregas: number; emTransito: number; semDados: number; total: number; erros: string[] } | null = null;
+  /** ordem da coluna "Entregues na Jamef" (lembrada no navegador) */
+  private jmOrd = ler('jm-ord', 'ent-asc');
   private jmAcao: { acao: 'confirmar' | 'descartar'; recno: number; nf: string; serie: string; gravando: boolean } | null = null;
   /** NFs "junto com o 1o envio" que o usuario abriu para registrar um envio separado */
   private readonly separar = new Set<string>();
@@ -1305,6 +1316,8 @@ export class Painel {
     });
     // Enviados hoje logo depois dos Enviados (ETAPAS: prev, fat, env, ent, ret)
     cols.splice(3, 0, this.quadroHoje(visiveis, hj));
+    // Entregues na Jamef: coluna antes dos Entregues (06/12/2026, pedido do usuario com print)
+    if (this.jamefOn) cols.splice(4, 0, this.quadroJamef(visiveis, false));
     // todos os cards filtram os quadros: clicar liga; clicar de novo desliga (23/11/2026)
     const kpis = cards
       .map((c) => {
@@ -1318,8 +1331,7 @@ export class Painel {
     const faixa = cardAtivo ? `Mostrando só os ${n0(nAtivo)} pedido${nAtivo === 1 ? '' : 's'}: ${cardAtivo.r.toLowerCase()}.${cardAtivo.id === 'pend' ? ' Em cada quadro, o filtro escolhe qual informação.' : ''}` : '';
     return `<div class="resumo">${kpis}</div>
       ${faixa ? `<p class="filtro-ativo" role="status"><span>${esc(faixa)}</span><button type="button" class="btn-txt" data-acao="filtro-global" data-valor="">Mostrar todos</button></p>` : ''}
-      ${this.painelJamef(regs)}
-      <div class="quadros">${cols.join('')}</div>`;
+      <div class="quadros${this.jamefOn ? ' com-jm' : ''}">${cols.join('')}</div>`;
   }
 
   /** Cartoes do topo dos Quadros. Todos filtram os quadros ao clicar (pedido do
@@ -1661,7 +1673,9 @@ export class Painel {
     };
     const kpi = (r: string, v: string, s: string, crit: boolean, alvo: string) =>
       `<button type="button" class="kpi${crit ? ' crit' : ''}" data-acao="ir" data-alvo="${alvo}"><div class="r">${r}</div><div class="v">${v}</div><div class="s">${s} · clique para ver</div></button>`;
+    const nJm = this.jamefOn ? regs.reduce((s, r) => s + r.jm.length, 0) : 0;
     const cols = [
+      ...(this.jamefOn ? [this.quadroJamef(regs, true)] : []),
       coluna('ent-atr', '', 'Atrasadas', 'previsão da transportadora já passou e sem entrega', '#b3261e', atrasadas, false, 'e-atr'),
       ...dias.map((d) => {
         const it = doDia(d);
@@ -1686,8 +1700,8 @@ export class Painel {
         ${kpi('Atrasadas', n0(atrasadas.length), 'previsão passou e sem entrega', atrasadas.length > 0, 'ent-atr')}
         ${kpi('Em trânsito', n0(transito.length), `${n0(transito.reduce((s, r) => s + r.qtd, 0))} un enviadas e sem entrega`, false, 'ent-hoje')}
         ${kpi('Sem previsão', n0(semPrev.length), 'enviados sem a data da transportadora', semPrev.length > 0, 'ent-sem')}
+        ${this.jamefOn ? kpi('Entregues na Jamef', n0(nJm), 'a Jamef informou a entrega · falta confirmar', nJm > 0, 'q-jamef') : ''}
       </div>
-      ${this.painelJamef(regs)}
       <section class="painel">
         <header><h2>Entregas por dia</h2><p>Pedidos enviados e ainda sem entrega, no dia da previsão da transportadora (C5_ZDTPREV). Arraste o cartão para outro dia para mudar a previsão. "Entregue" grava a data de entrega de hoje (a nova data, quando houve reentrega). Os entregues hoje aparecem marcados na coluna de hoje. Clique no cartão para abrir o pedido.</p></header>
         <div class="kb-quadro">${cols}</div>
@@ -1835,54 +1849,65 @@ export class Painel {
     return `<span class="pill jm" title="${esc(tit)}">Jamef: entregue ${fmtCurto(e.data)}</span>`;
   }
 
-  /** Card dos Quadros e das Entregas: as NFs para confirmar e a verificacao */
-  private painelJamef(regs: Reg[]): string {
-    if (!this.jamefOn) return '';
+  /** Coluna "Entregues na Jamef" (06/12/2026, pedido do usuario: "um card com as
+   *  entregas realizadas ... assim", com o print da coluna Pedidos entregues). Um
+   *  cartao por NF, com Confirmar / Ver na Jamef / Descartar. Nos Quadros fica antes
+   *  dos Entregues; nas Entregas (kb = true) e a 1a coluna do kanban. */
+  private quadroJamef(regs: Reg[], kb: boolean): string {
     const jv = this.resp?.jamefVerif;
     const v = this.jmVer;
-    const linhas = regs
+    const ORD: [string, string, (a: { r: Reg; e: EntregaJamef }, b: { r: Reg; e: EntregaJamef }) => number][] = [
+      ['ent-asc', 'Entrega na Jamef: mais antigas primeiro', (a, b) => (a.e.data + a.e.hora).localeCompare(b.e.data + b.e.hora)],
+      ['ent-desc', 'Entrega na Jamef: mais recentes primeiro', (a, b) => (b.e.data + b.e.hora).localeCompare(a.e.data + a.e.hora)],
+      ['env-asc', 'Envio: mais antigos primeiro', (a, b) => this.envioJm(a.r, a.e).envio.localeCompare(this.envioJm(b.r, b.e).envio)],
+      ['ped-asc', 'Pedido', () => 0],
+    ];
+    const ord = ORD.find((o) => o[0] === this.jmOrd) || ORD[0];
+    const itens = regs
       .flatMap((r) => r.jm.map((e) => ({ r, e })))
-      .sort((a, b) => (a.e.data + a.e.hora).localeCompare(b.e.data + b.e.hora) || a.r.p.pedido.localeCompare(b.r.p.pedido));
+      .sort((a, b) => ord[2](a, b) || a.r.p.pedido.localeCompare(b.r.p.pedido) || a.e.nf.localeCompare(b.e.nf));
     const agora = new Date();
     const agoraTxt = `${iso(agora)} ${String(agora.getHours()).padStart(2, '0')}:${String(agora.getMinutes()).padStart(2, '0')}`;
     const libera = jv?.liberaEm && jv.liberaEm > agoraTxt ? jv.liberaEm.slice(11, 16) : '';
-    const quando = (s: string) => `${fmt(s)} às ${s.slice(11, 16)}`;
+    const quando = (t: string) => `${fmtCurto(t)} às ${t.slice(11, 16)}`;
     const ult = jv?.ultimaEm
-      ? `Última verificação: ${quando(jv.ultimaEm)}${jv.ultimaOrigem === '4' ? ' (automática)' : jv.ultimaPor ? ` · ${esc(jv.ultimaPor)}` : ''}`
-      : 'Nenhuma verificação nos últimos 30 dias';
+      ? `Verificado ${quando(jv.ultimaEm)}${jv.ultimaOrigem === '4' ? ' (automático)' : jv.ultimaPor ? ` · ${esc(jv.ultimaPor)}` : ''}`
+      : 'Sem verificação nos últimos 30 dias';
     const botao = v
-      ? `<button type="button" class="btn" data-acao="jm-parar" ${v.parar ? 'disabled' : ''}>${v.parar ? 'Parando…' : 'Parar'}</button>`
-      : `<button type="button" class="btn" data-acao="jm-verificar" ${libera ? `disabled title="A próxima verificação pela tela fica liberada às ${libera}"` : 'title="Consulta na Jamef os envios ainda sem entrega (uma nota a cada 2 segundos)"'}>Verificar agora</button>`;
+      ? `<button type="button" class="btn kb-btn" data-acao="jm-parar" ${v.parar ? 'disabled' : ''}>${v.parar ? 'Parando…' : 'Parar'}</button>`
+      : `<button type="button" class="btn kb-btn" data-acao="jm-verificar" ${libera ? `disabled title="A próxima verificação pela tela fica liberada às ${libera}"` : 'title="Consulta na Jamef os envios ainda sem entrega (uma nota a cada 2 segundos)"'}>Verificar agora</button>`;
     const prog = v
-      ? `<p class="jm-prog" role="status">Consultando a Jamef… ${v.total ? `${n0(Math.min(v.consultas, v.total))} de ${n0(v.total)} notas` : 'montando a lista'}${v.entregas ? ` · <b>${n0(v.entregas)} entrega${v.entregas === 1 ? '' : 's'} encontrada${v.entregas === 1 ? '' : 's'}</b>` : ''}${v.parar ? ' · parando depois deste lote' : ''}. Pode continuar usando a tela.</p>`
+      ? `<p class="jm-prog" role="status">Consultando a Jamef… ${v.total ? `${n0(Math.min(v.consultas, v.total))} de ${n0(v.total)} notas` : 'montando a lista'}${v.entregas ? ` · <b>${n0(v.entregas)} entrega${v.entregas === 1 ? '' : 's'} encontrada${v.entregas === 1 ? '' : 's'}</b>` : ''}${v.parar ? ' · parando depois deste lote' : ''}</p>`
       : '';
-    const corpo = linhas.length
-      ? `<div class="tabela-wrap"><table class="jm-tab"><thead><tr><th>Pedido</th><th>Cliente</th><th>Destino</th><th>NF</th><th>Envio</th><th>Previsão</th><th>Entregue (Jamef)</th><th></th></tr></thead><tbody>${linhas.map(({ r, e }) => this.linhaJm(r, e)).join('')}</tbody></table></div>`
-      : '<p class="muted">Nenhuma entrega aguardando confirmação.</p>';
-    return `<section class="painel jm-card" id="jm-card" aria-label="Entregues na Jamef">
-      <header><h2>Entregues na Jamef: confirmar <span class="jm-n">${n0(linhas.length)}</span></h2><p>A Jamef informou a entrega destas notas. A data só vai para o pedido quando a logística confirma; descarte se a informação não estiver certa.</p>
-        <div class="jm-ver"><span class="muted">${ult}${!v && libera ? ` · próxima pela tela às ${libera}` : ''}</span>${botao}</div></header>
-      <div class="corpo">${prog}${corpo}</div>
-    </section>`;
+    const seletor = `<select class="ord-quadro" data-jm-ord aria-label="Ordem de Entregues na Jamef">${ORD.map(([id, txt]) => `<option value="${id}" ${id === ord[0] ? 'selected' : ''}>${esc(txt)}</option>`).join('')}</select>`;
+    return `<section class="quadro jm-col${kb ? ' kb-col' : ''}" id="q-jamef" style="--cor:${COR_JM}" aria-label="Entregues na Jamef">
+        <header><h2><span>Entregues na Jamef</span><span class="q num">${n0(itens.length)}</span></h2><p>A Jamef informou a entrega · falta a logística confirmar</p>
+          <div class="jm-ver"><span>${ult}${!v && libera ? ` · próxima às ${libera}` : ''}</span>${botao}</div>${prog}${seletor}</header>
+        <div class="lista">${itens.map(({ r, e }) => this.cartaoJm(r, e)).join('') || '<p class="muted vazio">Nenhuma entrega aguardando confirmação.</p>'}</div>
+      </section>`;
   }
 
-  private linhaJm(r: Reg, e: EntregaJamef): string {
+  /** Cartao de uma NF entregue na Jamef (sem <button> por fora: tem botoes dentro) */
+  private cartaoJm(r: Reg, e: EntregaJamef): string {
     const p = r.p;
     const d = this.envioJm(r, e);
-    const antes = d.envio && e.data && e.data < d.envio ? ' <span class="pill atrasado" title="A data informada pela Jamef é anterior ao envio registrado">antes do envio</span>' : '';
+    const pills: string[] = [];
+    if (p.tipoMaterial) pills.push(`<span class="pill mat">${esc(this.txtOp('tipoMaterial', p.tipoMaterial))}</span>`);
+    if (e.principal && p.reentrega === 'SIM') pills.push('<span class="pill reent">Reentrega</span>');
+    if (!e.principal) pills.push('<span class="pill semprev" title="NF de um envio depois do 1º">Envio seguinte</span>');
     const dep = d.previsao && e.data && e.data > d.previsao ? dias(dt(d.previsao) as Date, dt(e.data) as Date) : 0;
-    const atr = dep > 0 ? ` <span class="pill semprev" title="Previsão ${fmt(d.previsao)}">${dep} d depois da previsão</span>` : '';
+    if (d.envio && e.data && e.data < d.envio) pills.push('<span class="pill atrasado" title="A data informada pela Jamef é anterior ao envio registrado">Antes do envio</span>');
+    else if (dep > 0) pills.push(`<span class="pill atrasado" title="Previsão ${fmt(d.previsao)}">${dep} d depois da previsão</span>`);
     const at = (acao: string) => `data-jm-acao="${acao}" data-rec="${p.recno}" data-jm-nf="${esc(e.nf)}" data-jm-serie="${esc(e.serie)}" data-pedido="${esc(p.pedido)}"`;
-    return `<tr data-ped="${p.recno}" title="Clique para abrir o pedido">
-      <td><b class="mono">${esc(p.pedido)}</b>${e.principal && p.reentrega === 'SIM' ? ' <span class="pill reent">Reentrega</span>' : ''}</td>
-      <td>${esc(p.fantasia || p.nome || '')}</td>
-      <td>${esc([p.cidade, p.uf].filter(Boolean).join('/'))}</td>
-      <td><span class="mono">${esc(nfCurta(e.nf))}${e.serie ? `/${esc(e.serie)}` : ''}</span>${e.principal ? '' : ' <span class="muted">envio seguinte</span>'}</td>
-      <td>${fmt(d.envio) || '–'}</td>
-      <td>${fmt(d.previsao) || '–'}</td>
-      <td><b>${fmt(e.data)}</b>${e.hora ? ` ${esc(e.hora)}` : ''}${antes}${atr}</td>
-      <td><div class="jm-bts"><button type="button" class="btn pri" ${at('confirmar')}>Confirmar</button><button type="button" class="btn" ${at('ver')}>Ver na Jamef</button><button type="button" class="btn-txt" ${at('descartar')}>Descartar</button></div></td>
-    </tr>`;
+    const evento = e.evento ? ` title="Evento da Jamef: ${esc(statusJm(e.evento))}"` : '';
+    return `<article class="cartao kb jm-cart" data-ped="${p.recno}" tabindex="0" style="--cor:${COR_JM}">
+      <span class="l1"><b class="mono">${esc(p.pedido)}</b>${pills.join('')}</span>
+      <span class="cli" title="${esc(p.nome)}">${esc(p.fantasia || p.nome || '(sem nome)')}</span>
+      <span class="m">${esc([p.cidade, p.uf].filter(Boolean).join('/') || 'sem cidade')} · NF ${esc(nfCurta(e.nf))}${e.serie ? `/${esc(e.serie)}` : ''}</span>
+      <span class="m">Envio ${d.envio ? fmtCurto(d.envio) : '–'} · Previsão ${d.previsao ? fmtCurto(d.previsao) : '–'}</span>
+      <span class="kb-st ok"${evento}>✓ Jamef: entregue ${fmtCurto(e.data)}${e.hora ? ` às ${esc(e.hora)}` : ''}${/AGENTE|REALIZACAO ENTREGA/i.test(e.evento || '') ? ' <span class="muted">(agente)</span>' : ''}</span>
+      <span class="kb-acoes jm-bts"><button type="button" class="btn pri kb-btn" ${at('confirmar')}>Confirmar</button><button type="button" class="btn kb-btn" ${at('ver')}>Ver na Jamef</button><button type="button" class="btn-txt kb-btn" ${at('descartar')}>Descartar</button></span>
+    </article>`;
   }
 
   /** "Verificar agora": lotes de ~15 notas (2 s cada) ate o fim, sem travar a tela */
@@ -2086,8 +2111,8 @@ export class Painel {
    *  dados do CT-e e os eventos do mais antigo para o mais novo */
   private jamefItem(x: RastreamentoJamef, atrasado: boolean): string {
     const eventos = [...(x.eventosRastreio || [])].sort((p, q) => String(p.data || '').localeCompare(String(q.data || '')));
-    // hora da entrega: a do "ENTREGA REALIZADA" (o "DOCUMENTO ASSINADO" vem minutos depois)
-    const entrega = eventos.find((ev) => /ENTREGA REALIZADA/i.test(ev.status || '')) || eventos.find((ev) => entregaJm(ev.status));
+    // entrega: o ultimo "ENTREGA REALIZADA"/"INFORMADO REALIZACAO ENTREGA"; sem eles, o comprovante assinado
+    const entrega = eventoEntregaJm(eventos);
     const ultimo = eventos[eventos.length - 1];
     const prev = isoJm(x.frete?.previsaoEntrega);
     const hj = iso(this.hoje);
@@ -4252,6 +4277,12 @@ export class Painel {
       if (fq) {
         this.e.fQuadro[fq] = t.value;
         this.e.limQuadro[fq] = LIMITE_CARTOES;
+        this.desenhar();
+        return;
+      }
+      if (t.dataset && 'jmOrd' in t.dataset) {
+        this.jmOrd = t.value;
+        guardar('jm-ord', this.jmOrd);
         this.desenhar();
         return;
       }

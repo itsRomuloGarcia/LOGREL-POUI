@@ -638,11 +638,16 @@ html, body { margin: 0; background: var(--bg); }
 @media (max-width: 900px) { .rx .pr-ed { position: sticky; left: 8px; width: calc(100vw - 76px); max-width: none; } }
 
 /* Entregues na Jamef: confirmar (06/12/2026) */
-.rx .jm-card { margin: 12px 0; border-left: 4px solid #2f7d32; }
-.rx .jm-card > header .jm-n { margin-left: 4px; padding: 1px 8px; border-radius: 999px; background: #d9ead3; color: #1d3a1a; font-size: 12.5px; font-variant-numeric: tabular-nums; }
-.rx .jm-card > header .jm-ver { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12.5px; }
-.rx .jm-card .jm-prog { margin: 0 0 8px; font-size: 13px; color: var(--accent); }
-.rx .jm-card .jm-bts { display: flex; gap: 6px; align-items: center; }
+.rx .quadros.com-jm { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+@media (max-width: 1500px) { .rx .quadros.com-jm { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 1200px) { .rx .quadros.com-jm { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 600px) { .rx .quadros.com-jm { grid-template-columns: minmax(0, 1fr); } }
+.rx .jm-col > header .jm-ver { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; font-size: 11.5px; color: var(--muted); margin: 2px 0 4px; }
+.rx .jm-col > header .jm-prog { margin: 0 0 4px; font-size: 12px; color: var(--accent); }
+.rx .jm-col.kb-col { flex-basis: 270px; }
+.rx .cartao.jm-cart { cursor: pointer; }
+.rx .cartao.jm-cart .kb-st { white-space: normal; }
+.rx .cartao.jm-cart .jm-bts { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; justify-content: flex-start; margin-top: 4px; }
+.rx .cartao.jm-cart .jm-bts .btn-txt { padding: 3px 4px; }
 .rx .pill.jm { background: #d9ead3; color: #1d3a1a; border: 1px dashed #2f7d32; }
 .rx .modal.jm-acao textarea { width: 100%; border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; font: inherit; resize: vertical; background: var(--surface); }
-@media (max-width: 700px) { .rx .jm-card > header .jm-ver { margin-left: 0; } }
