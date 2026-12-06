@@ -228,6 +228,8 @@ export interface EntregaJamef {
 export interface JamefVerif {
   /** JAMEFENT e JAMEFAPI compilados e a ZLH com o ZLH_OBS */
   ativo: boolean;
+  /** versao do job (JE_VERSAO), desde 2026-12-06c */
+  versaoJob?: string;
   /** minutos entre verificacoes pela tela */
   intervalo?: number;
   /** envios dos ultimos N dias entram */

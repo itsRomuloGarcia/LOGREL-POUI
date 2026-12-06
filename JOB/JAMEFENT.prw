@@ -58,6 +58,10 @@
 // Fonte em ASCII puro; nomes com ate 10 caracteres (AdvPL).
 // ============================================================================
 
+// Versao do job: vai no GET da logistica (jamefVerif.versaoJob) e na resposta do
+// "Verificar agora", para conferir qual fonte o REST esta rodando. Subir a cada mudanca.
+// 2026-12-06b: 1a versao. 2026-12-06c: sem Break (500 no intervalo) e entrega do agente.
+#define JE_VERSAO "2026-12-06c"
 #define JE_DIAS   60
 #define JE_PAUSA  2100
 #define JE_RAIZ   "20147617"
@@ -173,6 +177,7 @@ User Function JAMEFENL(jPar)
    jRet["fim"]        := .F.
    jRet["parou"]      := ""
    jRet["liberaEm"]   := ""
+   jRet["versaoJob"]  := JE_VERSAO
    cTrav := "JAMEFENT" + cEmpAnt + cFilAnt
    If !LockByName(cTrav, .T., .F.)
       jRet["codigo"]   := "EM_USO"
@@ -206,6 +211,7 @@ User Function JAMEFENI()
    jRet["ultimaResumo"] := ""
    jRet["ultimaOrigem"] := ""
    jRet["liberaEm"]     := ""
+   jRet["versaoJob"]    := JE_VERSAO
    Begin Sequence
       jRet["ativo"] := FindFunction("U_JAMEFRAS") .and. TemZlh()
       If jRet["ativo"]

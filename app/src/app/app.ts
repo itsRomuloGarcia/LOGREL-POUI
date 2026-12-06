@@ -27,6 +27,8 @@ export class App implements AfterViewInit, OnDestroy {
   private consulta?: Subscription;
   private ultimoErro = '';
   private versaoApi = '';
+  /** versao do job JAMEFENT que o REST esta rodando (jamefVerif.versaoJob, desde 2026-12-06c) */
+  private versaoJob = '';
   private faltando: string[] = [];
 
   ngAfterViewInit(): void {
@@ -96,6 +98,7 @@ export class App implements AfterViewInit, OnDestroy {
     this.consulta = this.log.buscar(de, ate).subscribe({
       next: (r) => {
         this.versaoApi = r.versao || '(sem versao)';
+        this.versaoJob = r.jamefVerif ? r.jamefVerif.versaoJob || '(anterior a 2026-12-06c)' : '(nao compilado)';
         this.faltando = r.camposFaltando || [];
         this.painel.definirDados(r);
       },
@@ -126,6 +129,7 @@ export class App implements AfterViewInit, OnDestroy {
       `Navegador: ${navigator.userAgent}`,
       `Tamanho da janela: ${window.innerWidth} x ${window.innerHeight}`,
       `Versao do RESTLOGREL no REST: ${this.versaoApi || '(ainda nao carregou)'}`,
+      `Versao do job da Jamef (JAMEFENT) no REST: ${this.versaoJob || '(ainda nao carregou)'}`,
       `Campos que faltam na SC5: ${this.faltando.length ? this.faltando.join(', ') : '(nenhum)'}`,
       `Ultimo erro do servidor: ${this.ultimoErro || '(nenhum)'}`,
       `Erros de JavaScript (${errosTela.length}):`,
