@@ -5,6 +5,7 @@ import { firstValueFrom, Subscription } from 'rxjs';
 import { errosTela } from './erros';
 import { LogService, mensagemErro, semToken } from './log.service';
 import { Painel } from './painel';
+import { sessaoNaAbertura } from '../sessao-protheus';
 
 function isoHoje(): string {
   const d = new Date();
@@ -139,6 +140,8 @@ export class App implements AfterViewInit, OnDestroy {
       `ProCompany: ${ss('ProCompany')}`,
       `ProBranch: ${ss('ProBranch')}`,
       `ERPTOKEN presente: ${sessionStorage.getItem('ERPTOKEN') ? 'sim' : 'nao'}`,
+      `ERPTOKEN na abertura da tela: ${sessaoNaAbertura.tokenNaAbertura ? 'sim' : 'nao'}`,
+      `Login por cookie do Protheus (fw-cookies-enabled): ${sessaoNaAbertura.modoCookie === null ? 'nao veio' : `veio "${sessaoNaAbertura.modoCookie}" (desligado pela tela, usa o token)`}`,
     ].join('\n');
   }
 }
