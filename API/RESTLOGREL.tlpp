@@ -15,9 +15,12 @@
 //      qualquer TES/tipo: o que a logistica registrou aparece (2026-11-13c).
 //   TES 610 (remessa para conserto, inicio da operacao) entra como se
 //   movimentasse estoque (2026-11-19b, pedido do usuario; LG_TES_INCLUI).
-//   Fora sempre: item de REMESSA POR CONTA E ORDEM (CFOP x923 no C6_CF: 5923,
-//   6923). E so o documento fiscal; o transporte sai em outro pedido, que e o
-//   que a logistica acompanha (pedido do usuario, 13/11/2026, 2026-11-13d).
+//   Fora sempre: item da VENDA A ORDEM (TES de LG_TES_EXCLUI, 523 / CFOP x118).
+//   E so o documento fiscal da venda ao adquirente; quem viaja e a REMESSA POR
+//   CONTA E ORDEM (TES 612, CFOP 5923/6923), que tem a transportadora e o frete
+//   e entra como qualquer pedido (2026-12-08a, pedido do usuario, conferido no
+//   004554 x 004555 e no 000189 x 000188/000190). De 13/11 a 06/12 (2026-11-13d)
+//   era o contrario: o x923 ficava fora e a venda a ordem aparecia.
 //
 // POST /api/v1/vs-financial-data/logistica/pedidos/busca  {"pedidos": ["000009", ...]}
 //   Os pedidos pedidos pelo numero, SEM filtro de TES, tipo, emissao ou residuo
@@ -169,9 +172,10 @@
 //   CPF/CNPJ e nome: so pedidos emitidos nos ultimos LG_RAST_DIAS (60) dias
 //   (decisao do usuario). Pedido e NF: sem periodo. Ate LG_RAST_MAX pedidos,
 //   mais novos primeiro ("maisResultados" avisa que passou).
-//   Fora: remessa por conta e ordem (CFOP x923), como na tela da logistica.
+//   Fora: venda a ordem (LG_TES_EXCLUI), como na tela da logistica (desde
+//   2026-12-08a; antes era a remessa por conta e ordem x923).
 //   2026-12-06a (pedido do usuario em 06/12/2026): so pedido que a logistica
-//   acompanha. Precisa de um item (sem x923) com TES de saida que movimenta
+//   acompanha. Precisa de um item (fora a venda a ordem) com TES de saida que movimenta
 //   estoque (F4_TIPO = 'S' e F4_ESTOQUE = 'S') em pedido normal, ou TES de
 //   LG_TES_INCLUI (610), ou o pedido com envio lancado (C5_ZDTENV), como o GET
 //   da logistica. Diferente do GET: vale tambem para o pedido SEM nota (servico
@@ -210,7 +214,7 @@
 //   cotado e o valor da carga): e o objetivo da aba.
 //   GET  /logistica/cotacao/pedido?pedido=  preenche o formulario pelo pedido
 //        (CEP de entrega, CNPJ, peso bruto, volumes, valor dos itens sem
-//        residuo e sem x923, tipo de frete).
+//        residuo e sem venda a ordem, tipo de frete).
 //   POST /logistica/cotacao/jamef  recebe destino e carga; a origem vem da
 //        empresa logada (SM0: M0_CEPENT e CNPJ) e a filial da Jamef pelo
 //        U_JAMEFFIL (cache na ZJA). Pagador "remetente" (CIF) = CNPJ da
@@ -233,14 +237,14 @@
 //   do produto por volume e especie. Mantido so pela logistica (aba Produtos
 //   do LOGREL).
 //   GET  /logistica/produtos?meses=12  produtos vendidos no periodo (SC6 sem
-//        x923) + os ja cadastrados, com B1_PESO/B1_PESBRU, os volumes da ZLV
+//        venda a ordem) + os ja cadastrados, com B1_PESO/B1_PESBRU, os volumes da ZLV
 //        e a sugestao do historico (LG_PROD_HIST meses): pedidos com UM
 //        produto so e peso bruto lancado -> mediana do peso bruto, do peso
 //        liquido e dos volumes por unidade, e a especie mais usada.
 //   POST /logistica/produtos  {produto, volumes:[...]}: a lista substitui a
 //        anterior (vazia apaga). Carimbo de usuario/data na propria ZLV.
 //   Na mesma versao o GET /logistica/cotacao/pedido traz "itens" (produto,
-//        descricao e quantidade, sem residuo e sem x923) para a cotacao
+//        descricao e quantidade, sem residuo e sem venda a ordem) para a cotacao
 //        calcular a carga pelo cadastro.
 //   As duas rotas novas respondem 4xx de verdade (padrao Exit, sem Break).
 //
@@ -307,7 +311,7 @@
 
 Namespace Videosoft.Logistica.Pedidos
 
-#define LG_VERSAO     "2026-12-06b"
+#define LG_VERSAO     "2026-12-08a"
 // Combos da finalizacao sem entrega (gravados na ZLH, nao no SX3)
 #define FIN_MOTIVOS   "E=Extravio;P=Enviado em outro pedido;O=Outro motivo"
 #define FIN_REEMB     "P=Pendente;S=Reembolsado;N=Sem reembolso"
@@ -322,6 +326,10 @@ Namespace Videosoft.Logistica.Pedidos
 // TES que entram na tela mesmo sem movimentar estoque (2026-11-19b, pedido do
 // usuario): 610 = remessa para conserto/reparo, usada no inicio da operacao
 #define LG_TES_INCLUI "'610'"
+// TES que ficam fora da logistica (2026-12-08a, pedido do usuario): 523 = venda
+// a ordem (6118/5118, nao movimenta estoque). Quem viaja e a remessa por conta e
+// ordem (TES 612, 5923/6923), que passou a aparecer como qualquer outro pedido
+#define LG_TES_EXCLUI "'523'"
 // Rastreio (2026-12-02b): periodo da busca por CPF/CNPJ e nome, e limite
 #define LG_RAST_DIAS  60
 #define LG_RAST_MAX   50
@@ -1447,12 +1455,12 @@ Static Function CotPedido()
       jP := aPed[1]
 
       cEtapa := "03-resposta"
-      // valor dos itens que vao no transporte: sem residuo e sem remessa por
-      // conta e ordem (x923), como no rastreio
+      // valor dos itens que vao no transporte: sem residuo e sem a venda a
+      // ordem (LG_TES_EXCLUI; ate 2026-12-06b era sem o x923), como no rastreio
       If ValType(jP["itens"]) == "A"
          For nI := 1 to Len(jP["itens"])
             jIt := jP["itens"][nI]
-            If !jIt["residuo"] .and. !(Right(SStr(jIt["cfop"]), 3) == "923")
+            If !jIt["residuo"] .and. !TesFora(jIt["tes"])
                nValor += NNum(jIt["valor"])
                // itens por produto para a carga pelo cadastro de embalagens (2026-12-04b);
                // servico e simples faturamento nao vao na carga (2026-12-06a)
@@ -1701,7 +1709,7 @@ Return jRet
 // ----------------------------------------------------------------------------
 
 /*/{Protheus.doc} getVsLogProdutos
-Produtos vendidos nos ultimos meses (SC6, sem x923) e os ja cadastrados na
+Produtos vendidos nos ultimos meses (SC6, sem venda a ordem) e os ja cadastrados na
 ZLV, com os volumes cadastrados, o peso do SB1 e a sugestao do historico
 (pedidos de um produto so com peso lancado).
 @type function
@@ -1834,7 +1842,7 @@ Static Function ProdLista()
 Return jRet
 
 // {{cod, descricao, tipo, um, pesoLiq, pesoBruto, qtd, pedidos, ultimaVenda}}:
-// produtos dos itens de pedido emitidos desde dDe (sem remessa x923)
+// produtos dos itens de pedido emitidos desde dDe (sem a venda a ordem, LG_TES_EXCLUI)
 Static Function ProdVendidos(dDe)
    Local aRet   := {}
    Local cExB1  := ColunasDe("SB1")
@@ -1852,7 +1860,7 @@ Static Function ProdVendidos(dDe)
       "LEFT JOIN " + RetSqlName("SB1") + " SB1 ON SB1.B1_FILIAL = ? AND SB1.B1_COD = SC6.C6_PRODUTO AND SB1.D_E_L_E_T_ = ' ' " + ;
       "LEFT JOIN " + RetSqlName("SF4") + " SF4 ON SF4.F4_FILIAL = ? AND SF4.F4_CODIGO = SC6.C6_TES AND SF4.D_E_L_E_T_ = ' ' " + ;
       "WHERE SC6.C6_FILIAL = ? AND SC6.D_E_L_E_T_ = ' ' AND SC5.C5_EMISSAO >= ? " + ;
-      "AND SUBSTR(SC6.C6_CF, 2, 3) <> '923' " + ;
+      "AND SC6.C6_TES NOT IN (" + LG_TES_EXCLUI + ") " + ;
       "AND ( ( SC5.C5_TIPO = 'N' AND SF4.F4_TIPO = 'S' AND SF4.F4_ESTOQUE = 'S' ) OR SC6.C6_TES IN (" + LG_TES_INCLUI + ") ) " + ;
       "GROUP BY SC6.C6_PRODUTO"
    oStmt := FWExecStatement():New(cQuery)
@@ -1955,7 +1963,7 @@ Static Function ProdVolumes(aProd)
 Return aRet
 
 // {{cod, aPesoBrutoUnid, aPesoLiqUnid, aVolumesUnid, aEspecies}} dos pedidos
-// emitidos desde dDe com UM produto so (fora residuo, x923 e, desde 2026-12-06a,
+// emitidos desde dDe com UM produto so (fora residuo, venda a ordem e, desde 2026-12-06a,
 // as linhas de servico/sem estoque) e peso bruto
 // lancado: peso e volumes do pedido divididos pela quantidade vendida
 Static Function ProdHistorico(dDe)
@@ -1977,7 +1985,7 @@ Static Function ProdHistorico(dDe)
       IIf("|C5_ESPECI1|" $ cEx, "MAX(SC5.C5_ESPECI1)", "' '") + " AS ESP " + ;
       "FROM " + RetSqlName("SC5") + " SC5 " + ;
       "INNER JOIN " + RetSqlName("SC6") + " SC6 ON SC6.C6_FILIAL = SC5.C5_FILIAL AND SC6.C6_NUM = SC5.C5_NUM AND SC6.D_E_L_E_T_ = ' ' " + ;
-      "AND SC6.C6_BLQ <> 'R' AND SUBSTR(SC6.C6_CF, 2, 3) <> '923' " + ;
+      "AND SC6.C6_BLQ <> 'R' AND SC6.C6_TES NOT IN (" + LG_TES_EXCLUI + ") " + ;
       "LEFT JOIN " + RetSqlName("SF4") + " SF4 ON SF4.F4_FILIAL = ? AND SF4.F4_CODIGO = SC6.C6_TES AND SF4.D_E_L_E_T_ = ' ' " + ;
       "WHERE SC5.C5_FILIAL = ? AND SC5.D_E_L_E_T_ = ' ' AND SC5.C5_EMISSAO >= ? AND SC5.C5_PBRUTO > 0 " + ;
       "AND ( ( SC5.C5_TIPO = 'N' AND SF4.F4_TIPO = 'S' AND SF4.F4_ESTOQUE = 'S' ) OR SC6.C6_TES IN (" + LG_TES_INCLUI + ") ) " + ;
@@ -2839,6 +2847,10 @@ Static Function TipoBusca(cQ)
    Next nI
 Return IIf(nLetra >= 3, "nome", "")
 
+// Item da venda a ordem (LG_TES_EXCLUI): fica fora da logistica (2026-12-08a)
+Static Function TesFora(xTes)
+Return ("'" + AllTrim(SStr(xTes)) + "'") $ LG_TES_EXCLUI
+
 Static Function Digitos(cTxt)
    Local cRet := ""
    Local nI   := 0
@@ -2850,7 +2862,7 @@ Static Function Digitos(cTxt)
 Return cRet
 
 // {{C5_NUM, achadoPor}, ...}, mais novos primeiro, ate LG_RAST_MAX.
-// lMais = passou do limite. Pedido so de remessa por conta e ordem (x923) fica fora,
+// lMais = passou do limite. Pedido so de venda a ordem (LG_TES_EXCLUI) fica fora,
 // e (2026-12-06a) pedido sem item que a logistica acompanha (ver o cabecalho).
 Static Function LocalizaPedidos(cQ, cTipo, lMais, cAlAberto)
    Local aRet   := {}
@@ -2895,14 +2907,14 @@ Static Function LocalizaPedidos(cQ, cTipo, lMais, cAlAberto)
    EndIf
    cQuery += "WHERE SC5.C5_FILIAL = ? AND SC5.D_E_L_E_T_ = ' ' "
    aAdd(aBinds, FWxFilial("SC5"))
-   // remessa por conta e ordem (x923): fora, como na tela da logistica.
+   // venda a ordem (LG_TES_EXCLUI): fora, como na tela da logistica (2026-12-08a).
    // 2026-12-06a: e so pedido que a logistica acompanha (TES com estoque em
    // pedido normal, TES 610 ou envio lancado), com ou sem NF; devolucao sempre
    cQuery += "  AND EXISTS (SELECT 1 FROM " + RetSqlName("SC6") + " IT "
    cQuery += "               LEFT JOIN " + RetSqlName("SF4") + " TF ON TF.F4_FILIAL = '" + FWxFilial("SF4") + "' "
    cQuery += "                    AND TF.F4_CODIGO = IT.C6_TES AND TF.D_E_L_E_T_ = ' ' "
    cQuery += "               WHERE IT.C6_FILIAL = SC5.C5_FILIAL AND IT.C6_NUM = SC5.C5_NUM "
-   cQuery += "                 AND SUBSTR(IT.C6_CF, 2, 3) <> '923' AND IT.D_E_L_E_T_ = ' ' "
+   cQuery += "                 AND IT.C6_TES NOT IN (" + LG_TES_EXCLUI + ") AND IT.D_E_L_E_T_ = ' ' "
    cQuery += "                 AND ( SC5.C5_TIPO = 'D' "
    cQuery += "                    OR ( SC5.C5_TIPO = 'N' AND TF.F4_TIPO = 'S' AND TF.F4_ESTOQUE = 'S' ) "
    cQuery += "                    OR IT.C6_TES IN (" + LG_TES_INCLUI + ") "
@@ -2972,8 +2984,8 @@ Static Function LocalizaPedidos(cQ, cTipo, lMais, cAlAberto)
 Return aRet
 
 // Pedido no formato do rastreio: lista FECHADA de campos (nada de custos,
-// frete, valores, reembolso, observacoes internas, telefone). Itens de remessa
-// por conta e ordem (x923) saem; pedido sem outro item = Nil.
+// frete, valores, reembolso, observacoes internas, telefone). Itens da venda a
+// ordem (LG_TES_EXCLUI, desde 2026-12-08a; antes o x923) saem; pedido sem outro item = Nil.
 // 2026-12-03d (pedido do usuario): "obsEntrega" (C5_ZOBS, observacoes da
 // entrega da gaveta da logistica) entra, para quem rastreia ver o comentario
 // da logistica. As outras observacoes (retorno, finalizacao, indicador,
@@ -3008,7 +3020,7 @@ Static Function PedidoRastreio(jPed)
 
    aOrig := IIf(ValType(jPed["itens"]) == "A", jPed["itens"], {})
    For nI := 1 to Len(aOrig)
-      If SubStr(SStr(aOrig[nI]["cfop"]), 2, 3) == "923"
+      If TesFora(aOrig[nI]["tes"])
          Loop
       EndIf
       jIt := JsonObject():New()
@@ -3353,8 +3365,9 @@ Static Function ConsultaPedidos(dDe, dAte, aLista, aFalta, cEtapa, cAlAberto)
       cQuery += ") "
    Else
       cQuery += "  AND SC6.C6_BLQ <> 'R' "
-      // remessa por conta e ordem (5923/6923): o transporte vai em outro pedido
-      cQuery += "  AND SUBSTR(SC6.C6_CF, 2, 3) <> '923' "
+      // venda a ordem (2026-12-08a): so fiscal, o transporte vai na remessa por
+      // conta e ordem (TES 612, x923), que agora aparece como os outros
+      cQuery += "  AND SC6.C6_TES NOT IN (" + LG_TES_EXCLUI + ") "
       // a) emitido no periodo: TES de saida com estoque em pedido normal, ou
       //    pedido com data de envio (qualquer TES/tipo)
       cQuery += "  AND ( ( SC5.C5_EMISSAO BETWEEN ? AND ? "
