@@ -167,6 +167,49 @@ export function rosca(itens: { rot: string; v: number; cor?: string }[], fmt: (v
   return `<div class="rosca"><svg viewBox="0 0 220 220" class="grafico rosca-svg" role="img">${fatias}<text x="${cx}" y="${cy + 5}" text-anchor="middle" class="rotulo">${esc(fmt(tot))}</text></svg><div class="rosca-leg">${leg}</div></div>`;
 }
 
+/** Texto branco ou escuro, o de maior contraste com a cor de fundo (#rrggbb) */
+function corTexto(fundo: string): string {
+  const h = fundo.replace('#', '');
+  const lin = (i: number) => {
+    const c = parseInt(h.slice(i, i + 2), 16) / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  };
+  const L = 0.2126 * lin(0) + 0.7152 * lin(2) + 0.0722 * lin(4);
+  const escuro = 0.0137; // #16202a
+  return 1.05 / (L + 0.05) >= (L + 0.05) / (escuro + 0.05) ? '#fff' : '#16202a';
+}
+
+/** Pizza (sem furo) com valor e % escritos em cada fatia, sempre visiveis, e a legenda
+ *  com os valores (LOGREL, 08/12/2026: recebido x pago no ano). rodape = linha extra na legenda */
+export function pizza(itens: { rot: string; v: number; cor: string }[], fmt: (v: number) => string, rodape = ''): string {
+  const pos = itens.filter((i) => i.v > 0);
+  if (!pos.length) return '<p class="muted">Sem dados.</p>';
+  const tot = pos.reduce((s, i) => s + i.v, 0);
+  const R = 120;
+  const c = 130;
+  const p = (a: number, rr: number) => `${(c + rr * Math.cos(a)).toFixed(2)},${(c + rr * Math.sin(a)).toFixed(2)}`;
+  const pct = (v: number) => `${Math.round((100 * v) / tot)}%`;
+  let a0 = -Math.PI / 2;
+  let fatias = '';
+  let textos = '';
+  pos.forEach((i) => {
+    const ang = (2 * Math.PI * i.v) / tot;
+    const a1 = a0 + ang;
+    fatias +=
+      pos.length === 1
+        ? `<circle cx="${c}" cy="${c}" r="${R}" fill="${i.cor}" data-tip="${esc(i.rot)}: ${esc(fmt(i.v))} (100%)"/>`
+        : `<path d="M${c},${c} L${p(a0, R)} A${R},${R} 0 ${ang > Math.PI ? 1 : 0} 1 ${p(a1, R)} Z" fill="${i.cor}" stroke="var(--surface)" stroke-width="2" data-tip="${esc(i.rot)}: ${esc(fmt(i.v))} (${pct(i.v)})"/>`;
+    // rotulo no meio da fatia (fatia muito fina: so na legenda)
+    if (ang > 0.35) {
+      const [tx, ty] = p(a0 + ang / 2, pos.length === 1 ? 0 : R * 0.58).split(',');
+      textos += `<text x="${tx}" y="${(+ty - 4).toFixed(1)}" class="pz-v" text-anchor="middle" style="fill:${corTexto(i.cor)}">${esc(fmt(i.v))}</text><text x="${tx}" y="${(+ty + 14).toFixed(1)}" class="pz-p" text-anchor="middle" style="fill:${corTexto(i.cor)}">${pct(i.v)}</text>`;
+    }
+    a0 = a1;
+  });
+  const leg = pos.map((i) => `<div class="leg-l"><i style="background:${i.cor}"></i><span>${esc(i.rot)}</span><b>${esc(fmt(i.v))}</b><small class="muted">${pct(i.v)}</small></div>`).join('');
+  return `<div class="rosca"><svg viewBox="0 0 260 260" class="grafico pizza-svg" role="img">${fatias}${textos}</svg><div class="rosca-leg">${leg}${rodape}</div></div>`;
+}
+
 /** Mapa de calor (um tom so, claro -> escuro) */
 export function calor(lin: string[], col: string[], val: (i: number, j: number) => number | null, fmt: (v: number) => string, cel: (i: number, j: number) => string): string {
   let max = 1e-9;
