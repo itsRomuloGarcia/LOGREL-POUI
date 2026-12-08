@@ -1191,12 +1191,15 @@ export class Painel {
     const q = normal(this.e.busca.trim());
     // Busca so com numero de ate 6 digitos que e um pedido: so esse pedido (pedido do
     // usuario, 24/11/2026: "000287" trazia tambem as NFs 000002871... de outros pedidos)
-    const pedExato = /^\d{1,6}$/.test(q) ? q.padStart(6, '0') : '';
-    const soPedido = !!pedExato && this.regs.some((r) => r.p.pedido === pedExato);
+    // 08/12/2026: so numero tambem acha a NF sem os zeros ("5988" = NF 000005988). Antes, "5988"
+    // virava o pedido 005988 quando ele existia e a NF nunca aparecia (numeros de pedido e de NF
+    // estao na mesma faixa). Agora o numero exato vale para o pedido E para a NF; sem nenhum
+    // dos dois, segue a busca normal por trecho.
+    const exato = this.buscaNumero(q);
     const { transp, uf, tpmat, tipo, situacao, fDe, fAte } = this.e;
     const em = (lista: string[], v: string) => !lista.length || lista.includes(v);
     return this.regs.filter((r) => {
-      if (soPedido ? r.p.pedido !== pedExato : q && !r.busca.includes(q)) return false;
+      if (exato ? !exato.has(r) : q && !r.busca.includes(q)) return false;
       if (!em(transp, r.p.transportadora || '-') || !em(uf, r.p.uf || '-') || !em(tpmat, r.p.tipoMaterial || '-') || !em(tipo, r.p.tipoPedido || '-')) return false;
       if (situacao.length && !situacao.includes(r.prazo) && !(situacao.includes('custodiv') && r.nDiv > 0)) return false;
       if (fDe || fAte) {
@@ -1785,6 +1788,23 @@ export class Painel {
   }
 
   /** Notas do pedido (numero, serie, data), sem repetir */
+  /** Busca so com numero (ate 9 digitos): os pedidos com esse numero OU com uma NF desse numero,
+   *  sem contar os zeros a esquerda. Nenhum = null (vale a busca por trecho). */
+  private buscaNumero(q: string): Set<Reg> | null {
+    if (!/^\d{1,9}$/.test(q)) return null;
+    const n = q.replace(/^0+/, '') || '0';
+    const semZeros = (s: string) => (s || '').trim().replace(/^0+/, '') || '0';
+    const achados = new Set(
+      this.regs.filter(
+        (r) =>
+          (q.length <= 6 && semZeros(r.p.pedido) === n) ||
+          (r.p.notas || []).some((nf) => semZeros(nf) === n) ||
+          (r.p.itens || []).some((i) => !!i.nota && semZeros(i.nota) === n),
+      ),
+    );
+    return achados.size ? achados : null;
+  }
+
   private notasDe(p: Pedido): { nota: string; serie: string; data: string }[] {
     const vistas = new Map<string, { nota: string; serie: string; data: string }>();
     (p.itens || []).forEach((i) => {
