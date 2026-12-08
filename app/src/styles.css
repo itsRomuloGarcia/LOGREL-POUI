@@ -223,6 +223,7 @@ html, body { margin: 0; background: var(--bg); }
 .rx svg.grafico .linha { fill: none; stroke: var(--accent); stroke-width: 2; }
 .rx svg.grafico .ponto { stroke: var(--surface); stroke-width: 2; }
 .rx svg.grafico .rotulo { font-size: 12px; font-weight: 700; fill: var(--fg); }
+.rx svg.grafico .rotulo-col { font-size: 11px; font-weight: 600; fill: var(--fg); font-variant-numeric: tabular-nums; pointer-events: none; }
 .rx svg.grafico rect:hover, .rx svg.grafico circle:hover { opacity: 0.8; }
 .rx .barra[data-tip] { cursor: default; }
 .rx .barra .val small { font-weight: 600; }

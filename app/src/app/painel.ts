@@ -2451,8 +2451,45 @@ export class Painel {
           false,
           rs0,
           1400,
+          rs0, // valores sempre visiveis (pedido do usuario, 08/12/2026)
         )
       : '<p class="muted">Nenhum pedido enviado com valor de CTE lançado.</p>';
+    // Acumulado no ano (pedido do usuario, 08/12/2026): soma corrida mes a mes, que
+    // recomeca em janeiro; mesmos pedidos (com CTE) e mesmas contas do grafico mensal
+    const acum = (val: (r: Reg) => number) => {
+      let ano = '';
+      let s = 0;
+      return mesesEnv.map((m) => {
+        if (m.slice(0, 4) !== ano) {
+          ano = m.slice(0, 4);
+          s = 0;
+        }
+        s += comCte.filter((r) => r.p.dataEnvio.startsWith(m)).reduce((t, r) => t + val(r), 0);
+        return s;
+      });
+    };
+    const gCustoAno = comCte.length
+      ? G.colunas(
+          mesesEnv.map(rotMes),
+          [
+            { nome: 'Frete cobrado no pedido (acumulado no ano)', cor: G.CAT[0], v: acum((r) => r.cobrado) },
+            { nome: 'Custo do CTE (acumulado no ano)', cor: G.CAT[1], v: acum((r) => r.custo) },
+          ],
+          false,
+          rs0,
+          1400,
+          rs0,
+        )
+      : '<p class="muted">Nenhum pedido enviado com valor de CTE lançado.</p>';
+    const anos = [...new Set(comCte.map((r) => r.p.dataEnvio.slice(0, 4)))].sort();
+    const resumoAnos = anos
+      .map((a) => {
+        const doAno = comCte.filter((r) => r.p.dataEnvio.startsWith(a));
+        const cob = doAno.reduce((s, r) => s + r.cobrado, 0);
+        const cus = doAno.reduce((s, r) => s + r.custo, 0);
+        return `${a}: cobrado ${rs0(cob)} × CTE ${rs0(cus)} (${cob - cus >= 0 ? 'sobra' : 'falta'} ${rs0(Math.abs(cob - cus))})`;
+      })
+      .join(' · ');
     const piores = comCte
       .map((r) => ({ r, dif: r.cobrado - r.custo }))
       .filter((x) => x.dif < 0)
@@ -2476,6 +2513,7 @@ export class Painel {
         ${cartao('Ranking de transportadoras', 'Pedidos enviados no recorte. Clique no título da coluna para ordenar.', this.rankingTransp(enviados), 'largo')}
         ${cartao('Frete acumulado por transportadora', `Pelo mês do envio. Custo = ${this.temCustos ? 'todas as cobranças de frete (CTE, reentregas e taxas)' : 'CTE + CTE de reentrega'}; cobrado = frete destacado + não destacado.`, this.acumulado(enviados), 'largo')}
         ${cartao('Custo do CTE × frete cobrado no pedido', `Por mês do envio, só os ${n0(comCte.length)} pedidos com CTE lançado. Cobrado ${rs0(comCte.reduce((s, r) => s + r.cobrado, 0))} × CTE ${rs0(comCte.reduce((s, r) => s + r.custo, 0))}.`, gCusto, 'largo')}
+        ${cartao('Custo do CTE × frete cobrado no pedido · acumulado no ano', `Soma mês a mês desde janeiro (recomeça a cada ano), pelos mesmos pedidos com CTE lançado. ${resumoAnos}.`, gCustoAno, 'largo')}
         ${cartao('Pedidos com CTE acima do cobrado', 'Os 20 com maior diferença. Clique para abrir o pedido.', tabPiores, 'largo')}
         ${cartao('Modelos mais enviados', 'Unidades dos 15 produtos com mais envios (C6_DESCRI)', gModelos)}
         ${cartao('Envios por tipo de material', 'Pedidos enviados por C5_ZTPMAT', gMat)}

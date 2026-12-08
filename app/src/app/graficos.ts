@@ -35,15 +35,24 @@ function eixos(W: number, m: { e: number; d: number; t: number }, y: (v: number)
     .join('');
 }
 
-/** Colunas agrupadas ou empilhadas. largura = do desenho (menor = texto maior em card estreito) */
-export function colunas(rot: string[], series: Serie[], empilhado: boolean, fmt: (v: number) => string, largura = 1000): string {
+/** Colunas agrupadas ou empilhadas. largura = do desenho (menor = texto maior em card estreito).
+ *  rotulos (so agrupadas; LOGREL, 08/12/2026, pedido do usuario): valor sempre visivel em cima de
+ *  cada coluna. Cabe deitado = na horizontal; senao, de pe (girado), e o topo ganha espaco. */
+export function colunas(rot: string[], series: Serie[], empilhado: boolean, fmt: (v: number) => string, largura = 1000, rotulos?: (v: number) => string): string {
   const W = largura;
-  const H = 300;
-  const m = { e: 52, d: 8, t: 12, b: 34 };
-  const pw = W - m.e - m.d;
-  const ph = H - m.t - m.b;
+  const comRot = !!rotulos && !empilhado;
+  const PX = 6.6; // largura media de um caractere do .rotulo-col (11px) no desenho
+  const txts = comRot ? series.flatMap((s) => s.v.filter((v) => v !== null && v !== undefined && v !== 0).map((v) => rotulos!(v as number))) : [];
+  const maxTxt = Math.max(0, ...txts.map((t) => t.length));
+  const largBarra = (W - 60) / Math.max(1, rot.length) * 0.72 / Math.max(1, series.length);
+  const dePe = comRot && maxTxt * PX > largBarra + 2;
+  const H = comRot ? 340 : 300;
   const tot = rot.map((_, i) => (empilhado ? series.reduce((s, x) => s + (x.v[i] || 0), 0) : Math.max(0, ...series.map((x) => x.v[i] || 0))));
   const max = teto(Math.max(1e-9, ...tot));
+  // margem esquerda pelo maior texto do eixo ("R$ 2.000.000" nao cabia em 52 e era cortado)
+  const m = { e: Math.max(52, Math.ceil(fmt(max).length * PX) + 10), d: 8, t: comRot ? (dePe ? Math.ceil(maxTxt * PX) + 12 : 22) : 12, b: 34 };
+  const pw = W - m.e - m.d;
+  const ph = H - m.t - m.b;
   const y = (v: number) => m.t + ph - (v / max) * ph;
   const bw = pw / Math.max(1, rot.length);
   const passo = Math.ceil(rot.length / 14);
@@ -68,6 +77,12 @@ export function colunas(rot: string[], series: Serie[], empilhado: boolean, fmt:
         if (v === null || v === undefined) return;
         const x = x0 + (bw - larg * series.length) / 2 + k * larg;
         marcas += `<rect x="${x + 1}" y="${y(v)}" width="${Math.max(1, larg - 2)}" height="${Math.max(0, y(0) - y(v))}" rx="2" fill="${s.cor}" data-tip="${esc(c)}${series.length > 1 ? ' · ' + esc(s.nome) : ''}: ${esc(fmt(v))}"/>`;
+        if (comRot && v) {
+          const cx = x + larg / 2;
+          marcas += dePe
+            ? `<text transform="translate(${(cx + 4).toFixed(1)},${(y(v) - 5).toFixed(1)}) rotate(-90)" class="rotulo-col">${esc(rotulos!(v))}</text>`
+            : `<text x="${cx.toFixed(1)}" y="${(y(v) - 6).toFixed(1)}" class="rotulo-col" text-anchor="middle">${esc(rotulos!(v))}</text>`;
+        }
       });
     }
   });
