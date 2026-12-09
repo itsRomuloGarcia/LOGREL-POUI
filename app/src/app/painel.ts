@@ -1419,6 +1419,9 @@ export class Painel {
   private cartao(r: Reg, comEtapa = false): string {
     const p = r.p;
     const pills: string[] = [];
+    // numero da NF em destaque, igual em todos os cartoes
+    const nf = this.pillNf(p.notas || []);
+    if (nf) pills.push(nf);
     // no quadro Enviados hoje: a etapa do pedido (Enviado, Entregue...)
     if (comEtapa) pills.push(`<span class="pill etapa" style="--cor:${ET[r.et].cor}">${esc(ET[r.et].curto)}</span>`);
     if (p.tipoNf && p.tipoNf !== 'N') pills.push(`<span class="pill semprev">${esc(TIPO_NF[p.tipoNf] || `Tipo ${p.tipoNf}`)}</span>`);
@@ -1444,7 +1447,7 @@ export class Painel {
     }
     let datas = '';
     if (r.et === 'prev') datas = p.previsaoSaida ? `Saída programada ${fmtCurto(p.previsaoSaida)}` : `Emitido ${fmtCurto(p.emissao)}`;
-    else if (r.et === 'fat') datas = `NF ${esc((p.notas || []).join(', '))} · ${fmtCurto(p.dataFaturamento)}${p.dataFaturamento ? ` (há ${dias(dt(p.dataFaturamento) as Date, this.hoje)} d)` : ''}`;
+    else if (r.et === 'fat') datas = `Faturado ${fmtCurto(p.dataFaturamento)}${p.dataFaturamento ? ` (há ${dias(dt(p.dataFaturamento) as Date, this.hoje)} d)` : ''}`;
     else if (r.et === 'env') datas = `Envio ${fmtCurto(p.dataEnvio)} · Previsão ${p.dataPrevisao ? fmtCurto(p.dataPrevisao) : '–'}`;
     else if (r.et === 'ret') datas = `Retornou ${fmtCurto(p.dataRetorno || '')} (há ${dias(dt(p.dataRetorno || '') as Date, this.hoje)} d)${p.pedidoReenvio ? ` · Reenvio no pedido ${esc(p.pedidoReenvio)}` : ''}`;
     else if (r.et === 'fin')
@@ -1602,11 +1605,14 @@ export class Painel {
     const ocupado = this.ocupados.has(p.recno);
     const saiu = !!p.dataEnvio;
     const pills: string[] = [];
+    const nf = this.pillNf(p.notas || []);
     if (onde !== 'ent') {
-      if ((p.notas || []).length) pills.push(`<span class="pill mat">NF ${esc((p.notas || []).join(', '))}</span>`);
-      else pills.push('<span class="pill semprev">Sem NF</span>');
+      pills.push(nf || '<span class="pill semprev">Sem NF</span>');
       if (this.faltaNfe(p).length) pills.push('<span class="pill atrasado" title="Espécie, peso líquido ou peso bruto vazio">Falta dado da NF-e</span>');
-    } else if (r.prazo) pills.push(this.pillPrazo(r, true));
+    } else {
+      if (nf) pills.push(nf);
+      if (r.prazo) pills.push(this.pillPrazo(r, true));
+    }
     let linha = '';
     let botao = '';
     if (onde === 'ent') {
@@ -1624,7 +1630,7 @@ export class Painel {
       if (onde === '' && p.previsaoSaida) {
         const d = dias(dt(p.previsaoSaida) as Date, this.hoje);
         linha = d > 0 ? `<span class="kb-st crit">Programado ${fmtCurto(p.previsaoSaida)} · há ${d} d</span>` : `<span class="m">Programado ${fmt(p.previsaoSaida)}</span>`;
-      } else if (onde === '-') linha = `<span class="m">Emitido ${fmtCurto(p.emissao)}${p.dataFaturamento ? ` · NF ${fmtCurto(p.dataFaturamento)}` : ''}</span>`;
+      } else if (onde === '-') linha = `<span class="m">Emitido ${fmtCurto(p.emissao)}${p.dataFaturamento ? ` · Faturado ${fmtCurto(p.dataFaturamento)}` : ''}</span>`;
       if (onde !== '-' && (onde === '' ? p.previsaoSaida < hj : onde <= hj))
         botao = `<button type="button" class="btn pri kb-btn" data-kb="saiu" data-rec="${p.recno}" ${ocupado || soLeitura ? 'disabled' : ''} title="Grava a data de envio de hoje">${ocupado ? 'Gravando…' : 'Saiu'}</button>`;
     }
@@ -1725,6 +1731,8 @@ export class Painel {
     const ocupado = this.ocupados.has(p.recno);
     const entregue = r.et === 'ent';
     const pills: string[] = [];
+    const nf = this.pillNf(p.notas || []);
+    if (nf) pills.push(nf);
     if (!entregue && r.prazo && r.prazo !== 'noprazo') pills.push(this.pillPrazo(r, true));
     if (p.reentrega === 'SIM') pills.push('<span class="pill reent">Reentrega</span>');
     if (r.jm.length) pills.push(this.pillJm(r));
@@ -1748,7 +1756,7 @@ export class Painel {
       <span class="l1"><b class="mono">${esc(p.pedido)}</b>${pills.join('')}</span>
       <span class="cli" title="${esc(p.nome)}">${esc(p.fantasia || p.nome || '(sem nome)')}</span>
       <span class="m">${esc([p.cidade, p.uf].filter(Boolean).join('/') || 'sem cidade')} · ${esc(this.transpNome(r))}</span>
-      <span class="m">${n0(r.qtd)} un${p.volume ? ` · ${n0(p.volume)} vol` : ''}${(p.notas || []).length ? ` · NF ${esc((p.notas || []).join(', '))}` : ''}</span>
+      <span class="m">${n0(r.qtd)} un${p.volume ? ` · ${n0(p.volume)} vol` : ''}</span>
       ${obs}${linha}${botao ? `<span class="kb-acoes">${botao}</span>` : ''}
     </article>`;
   }
@@ -1863,6 +1871,12 @@ export class Painel {
     return { envio: v?.dataEnvio || '', previsao: v?.dataPrevisao || '' };
   }
 
+  /** Numero da NF no selo azul (o da Programacao): o mesmo em todos os cartoes, logo depois do pedido */
+  private pillNf(notas: string[]): string {
+    const ns = notas.filter(Boolean);
+    return ns.length ? `<span class="pill mat" title="Nota fiscal">NF ${esc(ns.join(', '))}</span>` : '';
+  }
+
   private pillJm(r: Reg): string {
     const e = r.jm[0];
     const tit = `A Jamef informou a entrega${r.jm.length > 1 ? ` de ${r.jm.length} NFs` : ''} em ${fmt(e.data)}${e.hora ? ` às ${e.hora}` : ''}: falta a logística confirmar`;
@@ -1911,7 +1925,7 @@ export class Painel {
   private cartaoJm(r: Reg, e: EntregaJamef): string {
     const p = r.p;
     const d = this.envioJm(r, e);
-    const pills: string[] = [];
+    const pills: string[] = [this.pillNf([`${nfCurta(e.nf)}${e.serie ? `/${e.serie}` : ''}`])];
     if (p.tipoMaterial) pills.push(`<span class="pill mat">${esc(this.txtOp('tipoMaterial', p.tipoMaterial))}</span>`);
     if (e.principal && p.reentrega === 'SIM') pills.push('<span class="pill reent">Reentrega</span>');
     if (!e.principal) pills.push('<span class="pill semprev" title="NF de um envio depois do 1º">Envio seguinte</span>');
@@ -1923,7 +1937,7 @@ export class Painel {
     return `<article class="cartao kb jm-cart" data-ped="${p.recno}" tabindex="0" style="--cor:${COR_JM}">
       <span class="l1"><b class="mono">${esc(p.pedido)}</b>${pills.join('')}</span>
       <span class="cli" title="${esc(p.nome)}">${esc(p.fantasia || p.nome || '(sem nome)')}</span>
-      <span class="m">${esc([p.cidade, p.uf].filter(Boolean).join('/') || 'sem cidade')} · NF ${esc(nfCurta(e.nf))}${e.serie ? `/${esc(e.serie)}` : ''}</span>
+      <span class="m">${esc([p.cidade, p.uf].filter(Boolean).join('/') || 'sem cidade')}</span>
       <span class="m">Envio ${d.envio ? fmtCurto(d.envio) : '–'} · Previsão ${d.previsao ? fmtCurto(d.previsao) : '–'}</span>
       <span class="kb-st ok"${evento}>✓ Jamef: entregue ${fmtCurto(e.data)}${e.hora ? ` às ${esc(e.hora)}` : ''}${/AGENTE|REALIZACAO ENTREGA/i.test(e.evento || '') ? ' <span class="muted">(agente)</span>' : ''}</span>
       <span class="kb-acoes jm-bts"><button type="button" class="btn pri kb-btn" ${at('confirmar')}>Confirmar</button><button type="button" class="btn kb-btn" ${at('ver')}>Ver na Jamef</button><button type="button" class="btn-txt kb-btn" ${at('descartar')}>Descartar</button></span>
