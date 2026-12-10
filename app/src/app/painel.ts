@@ -580,6 +580,8 @@ export class Painel {
   private readonly auto = { min: 5, proxima: 0, emCurso: false, espera: '', timer: 0, pendente: null as LogResposta | null };
   /** Programacao: pedidos gravando (botao desligado) e o que esta sendo arrastado */
   private readonly ocupados = new Set<number>();
+  /** Quadros > Faturados: data escolhida no cartao antes do "Enviado" (padrao hoje) */
+  private readonly dataEnvRapido = new Map<number, string>();
   private arrastando = 0;
   /** o cartao arrastado e da aba Entregas (muda a previsao de entrega, nao a saida) */
   private arrastoEnt = false;
@@ -1302,7 +1304,7 @@ export class Painel {
         lista = recentes;
       }
       const lim = this.e.limQuadro[et.id];
-      const cartoes = lista.slice(0, lim).map((r) => this.cartao(r)).join('');
+      const cartoes = lista.slice(0, lim).map((r) => (et.id === 'fat' ? this.cartaoFat(r) : this.cartao(r))).join('');
       const mais = lista.length > lim ? `<button class="btn-txt" data-mais-quadro="${et.id}">Mostrar mais ${n0(Math.min(LIMITE_CARTOES, lista.length - lim))} de ${n0(lista.length - lim)}</button>` : '';
       const entInfo =
         et.id === 'ent'
@@ -1414,6 +1416,52 @@ export class Painel {
         <header><h2><span>Enviados hoje</span><span class="q num">${n0(lista.length)}</span></h2><p>Data de envio de hoje (${fmt(hj)}) · ${n0(un)} un${lista.length ? ` · ${n0(tr)} transportadora${tr === 1 ? '' : 's'}` : ''}</p></header>
         <div class="lista">${lista.map((r) => this.cartao(r, true)).join('') || '<p class="muted vazio">Nenhum pedido saiu hoje.</p>'}</div>
       </section>`;
+  }
+
+  /** Envio que falta sair num pedido faturado: o 1o (idx 0, campos da SC5) ou o
+   *  da NF seguinte (ZLE). null = nada a marcar por aqui. */
+  private envioPendente(r: Reg): { idx: number; nf: string; serie: string; dataFat: string } | null {
+    if (r.et !== 'fat' || this.faltando.has(CAMPO.dataEnvio)) return null;
+    if (!r.envs.length) return r.p.dataEnvio ? null : { idx: 0, nf: '', serie: '', dataFat: r.p.dataFaturamento || '' };
+    const e = r.envs.find((x) => !x.junto && !x.dataEnvio);
+    if (!e || (e.idx > 0 && !this.resp?.temEnvios)) return null;
+    return e;
+  }
+
+  /** Cartao dos Faturados com o botao "Enviado" (pedido do usuario, 10/12/2026):
+   *  grava a data de envio sem abrir o pedido. A data vem de hoje e pode ser
+   *  trocada no proprio cartao (o pedido que saiu dias atras). Fica fora do
+   *  <button> do cartao (botao dentro de botao nao vale no HTML). */
+  private cartaoFat(r: Reg): string {
+    const alvo = this.envioPendente(r);
+    if (!alvo) return this.cartao(r);
+    const p = r.p;
+    const hj = iso(this.hoje);
+    const ocupado = this.ocupados.has(p.recno);
+    const dia = this.dataEnvRapido.get(p.recno) || hj;
+    const daNf = alvo.idx > 0 ? ` da NF ${alvo.nf}` : '';
+    return `<div class="cartao-par">${this.cartao(r)}<div class="cartao-acao" style="--cor:${ET[r.et].cor}">
+      <input type="date" class="env-data" data-env-data="${p.recno}" value="${dia}" max="${hj}" ${alvo.dataFat ? `min="${alvo.dataFat}"` : ''} ${ocupado ? 'disabled' : ''} aria-label="Data de envio${esc(daNf)} do pedido ${esc(p.pedido)}" title="Data de envio${esc(daNf)}">
+      <button type="button" class="btn pri kb-btn" data-enviado="${p.recno}" ${ocupado ? 'disabled' : ''} title="Grava a data de envio${esc(daNf)} sem abrir o pedido">${ocupado ? 'Gravando…' : 'Enviado'}</button>
+    </div></div>`;
+  }
+
+  /** "Enviado" dos Faturados: 1o envio pelo PUT (C5_ZDTENV, igual ao "Saiu" da
+   *  Programacao); NF seguinte pelo POST de envios (ZLE) */
+  private async marcarEnviado(recno: number): Promise<void> {
+    const r = this.reg(recno);
+    const alvo = r ? this.envioPendente(r) : null;
+    if (!r || !alvo || this.ocupados.has(recno)) return;
+    const hj = iso(this.hoje);
+    const inp = this.raiz.querySelector(`[data-env-data="${recno}"]`) as HTMLInputElement | null;
+    const dia = (inp?.value || '').trim();
+    if (!dia) return this.aviso('Informe a data de envio no cartão.', true);
+    if (dia > hj) return this.aviso(`A data de envio (${fmt(dia)}) não pode ser depois de hoje.`, true);
+    if (alvo.dataFat && dia < alvo.dataFat) return this.aviso(`O envio (${fmt(dia)}) é anterior à emissão da NF (${fmt(alvo.dataFat)}).`, true);
+    const ok = `Pedido ${r.p.pedido}${alvo.idx > 0 ? ` (NF ${alvo.nf})` : ''}: envio registrado ${dia === hj ? 'hoje' : `em ${fmt(dia)}`}. Para corrigir, abra o pedido.`;
+    if (alvo.idx === 0) await this.gravarRapido(r, { dataEnvio: dia }, ok);
+    else await this.gravarRapido(r, {}, ok, () => this.api.salvarEnvio({ recno, nf: alvo.nf, serie: alvo.serie, dataEnvio: dia }));
+    if (!this.ocupados.has(recno) && this.reg(recno)?.et !== 'fat') this.dataEnvRapido.delete(recno);
   }
 
   private cartao(r: Reg, comEtapa = false): string {
@@ -2212,12 +2260,12 @@ export class Painel {
   }
 
   /** Grava um campo pela programacao (mesmo PUT da gaveta) e atualiza o cartao */
-  private async gravarRapido(r: Reg, dados: PedidoEdicao, ok: string): Promise<void> {
+  private async gravarRapido(r: Reg, dados: PedidoEdicao, ok: string, chamada?: () => Promise<Pedido>): Promise<void> {
     if (this.ocupados.has(r.p.recno)) return;
     this.ocupados.add(r.p.recno);
     this.desenhar();
     try {
-      const novo = await this.api.salvar(r.p.recno, dados);
+      const novo = await (chamada ? chamada() : this.api.salvar(r.p.recno, dados));
       if (novo && novo.pedido) {
         const i = this.regs.findIndex((x) => x.p.recno === r.p.recno);
         if (i >= 0) this.regs[i] = this.montar(novo);
@@ -4150,6 +4198,12 @@ export class Painel {
         this.aviso(this.auto.min ? `Atualização automática a cada ${this.auto.min} minutos.` : 'Atualização automática desligada.');
         return;
       }
+      const en = t.closest('[data-enviado]') as HTMLElement | null;
+      if (en) {
+        ev.stopPropagation();
+        void this.marcarEnviado(Number(en.dataset['enviado']));
+        return;
+      }
       const kb = t.closest('[data-kb]') as HTMLElement | null;
       if (kb) {
         ev.stopPropagation();
@@ -4327,6 +4381,11 @@ export class Painel {
     // Ordem dos quadros e campos da importacao
     raiz.addEventListener('change', (ev) => {
       const t = ev.target as HTMLInputElement;
+      // Faturados: data do "Enviado" guardada para nao voltar a hoje ao redesenhar
+      if (t.dataset?.['envData']) {
+        this.dataEnvRapido.set(Number(t.dataset['envData']), t.value);
+        return;
+      }
       const fq = t.dataset?.['filtroQuadro'] as Etapa | undefined;
       if (fq) {
         this.e.fQuadro[fq] = t.value;

@@ -407,6 +407,10 @@ html, body { margin: 0; background: var(--bg); }
 .rx .cartao .cli { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rx .cartao .m { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rx .cartao .pill { font-size: 10.5px; padding: 1px 6px; }
+.rx .cartao-par { display: flex; flex-direction: column; min-width: 0; }
+.rx .cartao-par > .cartao { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.rx .cartao-acao { display: flex; gap: 6px; align-items: center; justify-content: flex-end; background: var(--surface); border: 1px solid var(--line); border-top: 1px dashed var(--line); border-left: 4px solid var(--cor); border-radius: 0 0 6px 6px; padding: 4px 9px 6px; }
+.rx .cartao-acao .env-data { font-size: 12px; padding: 2px 4px; min-width: 0; flex: 0 1 132px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); color: inherit; }
 
 /* Situacao da entrega (status: sempre com texto, nunca so a cor) */
 .rx .pill.noprazo { background: #d9ead3; color: #1d3a1a; }
